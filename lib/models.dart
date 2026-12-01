@@ -1,0 +1,312 @@
+import 'package:flutter/material.dart';
+
+/// 지원하는 AI 회사
+enum Provider { claude, openai, gemini, grok, perplexity }
+
+class ProviderInfo {
+  final String name;
+  final String letter;
+  final Color color;
+  final String defaultModel;
+  final String strength;
+  final String keyUrl;
+  final bool hasFreeTier;
+  const ProviderInfo(this.name, this.letter, this.color, this.defaultModel,
+      this.strength, this.keyUrl, this.hasFreeTier);
+}
+
+const providerInfo = <Provider, ProviderInfo>{
+  Provider.claude: ProviderInfo('Claude', 'C', Color(0xFFC15F3C),
+      'claude-sonnet-5-5', '긴 글 · 검토', 'https://console.anthropic.com/settings/keys', false),
+  Provider.openai: ProviderInfo('ChatGPT', 'G', Color(0xFF0F7B5F), 'gpt-5.1',
+      '아이디어 · 구조화', 'https://platform.openai.com/api-keys', false),
+  Provider.gemini: ProviderInfo('Gemini', 'G', Color(0xFF2F6FDB),
+      'gemini-2.5-flash', '긴 문서 · 자료 정리', 'https://aistudio.google.com/apikey', true),
+  Provider.grok: ProviderInfo('Grok', 'X', Color(0xFF1B1F27), 'grok-4',
+      '실시간 SNS 여론', 'https://console.x.ai', false),
+  Provider.perplexity: ProviderInfo('Perplexity', 'P', Color(0xFF1F6F78),
+      'sonar', '출처 있는 조사', 'https://www.perplexity.ai/settings/api', false),
+};
+
+/// 팀원 = 연결된 계정(키) 하나
+class Member {
+  String id;
+  Provider provider;
+  String label; // 예: Claude-회사
+  String model;
+  bool intern; // 무료 키
+  Member(
+      {required this.id,
+      required this.provider,
+      required this.label,
+      required this.model,
+      this.intern = false});
+
+  ProviderInfo get info => providerInfo[provider]!;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'provider': provider.name,
+        'label': label,
+        'model': model,
+        'intern': intern,
+      };
+  static Member fromJson(Map<String, dynamic> j) => Member(
+        id: j['id'],
+        provider: Provider.values.byName(j['provider']),
+        label: j['label'],
+        model: j['model'],
+        intern: j['intern'] ?? false,
+      );
+}
+
+/// 토론 성향
+const personas = <String, String>{
+  '중립적': '양쪽 주장을 비교하고 사실 확인에 집중한다.',
+  '비판적': '약점, 빠진 근거, 위험을 집요하게 찾는다.',
+  '낙관적': '가능성과 기회, 잘됐을 때의 모습을 키운다.',
+  '현실주의': '비용, 일정, 실행 가능성을 따진다.',
+  '엉뚱한': '아무도 생각 못 한 관점이나 반례를 던진다.',
+};
+
+class Msg {
+  String role; // user | ai | system
+  String? memberId;
+  String text;
+  int tokens;
+  DateTime at;
+  Msg(
+      {required this.role,
+      this.memberId,
+      required this.text,
+      this.tokens = 0,
+      DateTime? at})
+      : at = at ?? DateTime.now();
+
+  Map<String, dynamic> toJson() => {
+        'role': role,
+        'memberId': memberId,
+        'text': text,
+        'tokens': tokens,
+        'at': at.toIso8601String(),
+      };
+  static Msg fromJson(Map<String, dynamic> j) => Msg(
+        role: j['role'],
+        memberId: j['memberId'],
+        text: j['text'],
+        tokens: j['tokens'] ?? 0,
+        at: DateTime.tryParse(j['at'] ?? '') ?? DateTime.now(),
+      );
+}
+
+class Meeting {
+  String id;
+  String title;
+  List<String> memberIds;
+  Map<String, String> persona; // memberId -> 성향
+  List<Msg> messages;
+  String? conclusion;
+  String? projectId; // 프로젝트 회의일 때
+  Meeting(
+      {required this.id,
+      required this.title,
+      required this.memberIds,
+      Map<String, String>? persona,
+      List<Msg>? messages,
+      this.conclusion,
+      this.projectId})
+      : persona = persona ?? {},
+        messages = messages ?? [];
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'memberIds': memberIds,
+        'persona': persona,
+        'messages': messages.map((m) => m.toJson()).toList(),
+        'conclusion': conclusion,
+        'projectId': projectId,
+      };
+  static Meeting fromJson(Map<String, dynamic> j) => Meeting(
+        id: j['id'],
+        title: j['title'],
+        memberIds: List<String>.from(j['memberIds'] ?? []),
+        persona: Map<String, String>.from(j['persona'] ?? {}),
+        messages: ((j['messages'] ?? []) as List)
+            .map((e) => Msg.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        conclusion: j['conclusion'],
+        projectId: j['projectId'],
+      );
+}
+
+/// 일하는 방식
+enum Mode { split, cross, relay }
+
+const modeLabel = {
+  Mode.split: '나눠서',
+  Mode.cross: '각자 따로 → 비교',
+  Mode.relay: '쓰고 → 검토',
+};
+
+class Assignment {
+  String memberId;
+  String task;
+  String? output;
+  Assignment({required this.memberId, required this.task, this.output});
+  Map<String, dynamic> toJson() =>
+      {'memberId': memberId, 'task': task, 'output': output};
+  static Assignment fromJson(Map<String, dynamic> j) => Assignment(
+      memberId: j['memberId'], task: j['task'] ?? '', output: j['output']);
+}
+
+enum StepStatus { waiting, running, needsMe, done, failed }
+
+class WorkStep {
+  String title;
+  Mode mode;
+  List<Assignment> assignments;
+  bool checkpoint; // 끝나면 사용자 확인
+  String deliverable; // 이 단계 결과물 이름
+  String? result; // PM이 정리한 단계 결과
+  StepStatus status;
+  WorkStep(
+      {required this.title,
+      required this.mode,
+      required this.assignments,
+      this.checkpoint = false,
+      this.deliverable = '',
+      this.result,
+      this.status = StepStatus.waiting});
+
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'mode': mode.name,
+        'assignments': assignments.map((a) => a.toJson()).toList(),
+        'checkpoint': checkpoint,
+        'deliverable': deliverable,
+        'result': result,
+        'status': status.name,
+      };
+  static WorkStep fromJson(Map<String, dynamic> j) => WorkStep(
+        title: j['title'] ?? '',
+        mode: Mode.values.asNameMap()[j['mode']] ?? Mode.split,
+        assignments: ((j['assignments'] ?? []) as List)
+            .map((e) => Assignment.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        checkpoint: j['checkpoint'] ?? false,
+        deliverable: j['deliverable'] ?? '',
+        result: j['result'],
+        status: StepStatus.values.asNameMap()[j['status']] ?? StepStatus.waiting,
+      );
+}
+
+class Decision {
+  String text;
+  String reason;
+  bool fromMeeting;
+  DateTime at;
+  Decision(
+      {required this.text,
+      this.reason = '',
+      this.fromMeeting = false,
+      DateTime? at})
+      : at = at ?? DateTime.now();
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'reason': reason,
+        'fromMeeting': fromMeeting,
+        'at': at.toIso8601String(),
+      };
+  static Decision fromJson(Map<String, dynamic> j) => Decision(
+        text: j['text'] ?? '',
+        reason: j['reason'] ?? '',
+        fromMeeting: j['fromMeeting'] ?? false,
+        at: DateTime.tryParse(j['at'] ?? '') ?? DateTime.now(),
+      );
+}
+
+enum ProjectStatus { planning, planned, running, paused, done }
+
+class Project {
+  String id;
+  String title;
+  String order; // 사용자 지시
+  String outputKind;
+  String pmId;
+  String? planNote; // PM의 한마디
+  String finalDeliverable;
+  List<WorkStep> steps;
+  List<Decision> decisions;
+  String? finalResult;
+  ProjectStatus status;
+  int tokens;
+  String? fromMeetingId;
+  DateTime createdAt;
+  Project(
+      {required this.id,
+      required this.title,
+      required this.order,
+      required this.outputKind,
+      required this.pmId,
+      this.planNote,
+      this.finalDeliverable = '',
+      List<WorkStep>? steps,
+      List<Decision>? decisions,
+      this.finalResult,
+      this.status = ProjectStatus.planning,
+      this.tokens = 0,
+      this.fromMeetingId,
+      DateTime? createdAt})
+      : steps = steps ?? [],
+        decisions = decisions ?? [],
+        createdAt = createdAt ?? DateTime.now();
+
+  int get doneSteps => steps.where((s) => s.status == StepStatus.done).length;
+  WorkStep? get current {
+    for (final s in steps) {
+      if (s.status != StepStatus.done) return s;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'order': order,
+        'outputKind': outputKind,
+        'pmId': pmId,
+        'planNote': planNote,
+        'finalDeliverable': finalDeliverable,
+        'steps': steps.map((s) => s.toJson()).toList(),
+        'decisions': decisions.map((d) => d.toJson()).toList(),
+        'finalResult': finalResult,
+        'status': status.name,
+        'tokens': tokens,
+        'fromMeetingId': fromMeetingId,
+        'createdAt': createdAt.toIso8601String(),
+      };
+  static Project fromJson(Map<String, dynamic> j) => Project(
+        id: j['id'],
+        title: j['title'] ?? '',
+        order: j['order'] ?? '',
+        outputKind: j['outputKind'] ?? '',
+        pmId: j['pmId'] ?? '',
+        planNote: j['planNote'],
+        finalDeliverable: j['finalDeliverable'] ?? '',
+        steps: ((j['steps'] ?? []) as List)
+            .map((e) => WorkStep.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        decisions: ((j['decisions'] ?? []) as List)
+            .map((e) => Decision.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        finalResult: j['finalResult'],
+        status:
+            ProjectStatus.values.asNameMap()[j['status']] ?? ProjectStatus.planned,
+        tokens: j['tokens'] ?? 0,
+        fromMeetingId: j['fromMeetingId'],
+        createdAt: DateTime.tryParse(j['createdAt'] ?? '') ?? DateTime.now(),
+      );
+}
+
+String newId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
