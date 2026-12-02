@@ -125,4 +125,50 @@ void main() {
     expect(names, containsAll(['start_meeting', 'submit_turn_and_wait', 'wait_next', 'add_instruction', 'get_meeting']));
     expect(jsonEncode(list), isNot(contains(server.token)));
   });
+
+  test('보드(MCP Apps): 지원하는 호스트에만 보드 도구·리소스를 알리고, 보드에는 엔진 토큰이 없다', () async {
+    await boot();
+    final plain = mcp();
+    await plain.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}});
+    final l0 = await plain.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'});
+    expect([for (final t in l0!['result']['tools']) t['name']], isNot(contains('show_board')));
+
+    final m = mcp();
+    final init = await m.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'initialize',
+      'params': {
+        'capabilities': {
+          'extensions': {
+            'io.modelcontextprotocol/ui': {
+              'mimeTypes': ['text/html;profile=mcp-app']
+            }
+          }
+        }
+      }
+    });
+    expect(init!['result']['capabilities'], contains('resources'));
+    final list = await m.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'});
+    final show = (list!['result']['tools'] as List).firstWhere((t) => t['name'] == 'show_board');
+    expect(show['_meta']['ui']['resourceUri'], boardUri);
+    final data = (list['result']['tools'] as List).firstWhere((t) => t['name'] == 'board_data');
+    expect(data['_meta']['ui']['visibility'], ['app']);
+
+    final res = await m.handle({'jsonrpc': '2.0', 'id': 3, 'method': 'resources/read', 'params': {'uri': boardUri}});
+    final html = res!['result']['contents'][0]['text'] as String;
+    expect(res['result']['contents'][0]['mimeType'], boardMime);
+    expect(html, contains('ui/initialize'));
+    expect(html, isNot(contains(server.token)));
+
+    final start = await m.call('start_meeting', {'agenda': '보드 시험', 'rounds': 1});
+    expect(text(start), contains('show_board'));
+    final id = (start['structuredContent'] as Map)['meeting_id'];
+    final b = await m.call('show_board', {'meeting_id': id});
+    final board = (b['structuredContent'] as Map)['board'] as Map;
+    expect(board['status'], 'waitingHost');
+    expect(board['next'], 'Gemini');
+    final after = await m.call('add_instruction', {'meeting_id': id, 'text': '근거를 표로'});
+    expect(((after['structuredContent'] as Map)['board'] as Map)['pendingInterjections'], ['근거를 표로']);
+  });
 }

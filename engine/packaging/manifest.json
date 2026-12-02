@@ -22,6 +22,7 @@
     { "name": "submit_turn_and_wait", "description": "내 차례 발언 제출 후 다음 차례까지 대기" },
     { "name": "wait_next", "description": "다른 AI 발언 결과를 다시 기다리기" },
     { "name": "add_instruction", "description": "회의 중 사용자 지시 전달" },
+    { "name": "show_board", "description": "대화창 안에 회의 보드 띄우기" },
     { "name": "get_meeting", "description": "회의록 보기" }
   ],
   "compatibility": { "platforms": ["win32"] }

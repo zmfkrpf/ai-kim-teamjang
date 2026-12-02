@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'board_html.dart';
 import 'client.dart';
 import 'gemini.dart';
 
@@ -16,6 +17,9 @@ class McpConnector {
   final Future<EngineClient> Function() engine;
   final Duration waitStep;
   final int maxPolls;
+
+  /// 호스트(Claude 데스크톱)가 대화창 안 보드(MCP Apps)를 지원하는지
+  bool uiSupported = false;
 
   /// 회의별 연속 wait_next 횟수 (진척이 있으면 0으로)
   final Map<String, int> _polls = {};
@@ -69,6 +73,12 @@ class McpConnector {
         {
           'name': 'add_instruction',
           'description': '회의 도중 사용자의 새 지시를 전달합니다. 다음 발언 전에 모든 팀원에게 반영됩니다.',
+          if (uiSupported)
+            '_meta': {
+              'ui': {
+                'visibility': ['model', 'app'],
+              },
+            },
           'inputSchema': {
             'type': 'object',
             'properties': {
@@ -78,6 +88,41 @@ class McpConnector {
             'required': ['meeting_id', 'text'],
           },
         },
+        if (uiSupported) ...[
+          {
+            'name': 'show_board',
+            'description': '사용자가 회의 진행(현재 발언자, 회의록)을 대화창 안 보드로 볼 수 있게 띄웁니다. 회의를 시작한 직후 한 번 호출하세요.',
+            'inputSchema': {
+              'type': 'object',
+              'properties': {
+                'meeting_id': {'type': 'string'},
+              },
+              'required': ['meeting_id'],
+            },
+            '_meta': {
+              'ui': {
+                'resourceUri': boardUri,
+                'visibility': ['model', 'app'],
+              },
+            },
+          },
+          {
+            'name': 'board_data',
+            'description': '보드 화면 갱신용 (보드 전용)',
+            'inputSchema': {
+              'type': 'object',
+              'properties': {
+                'meeting_id': {'type': 'string'},
+              },
+              'required': ['meeting_id'],
+            },
+            '_meta': {
+              'ui': {
+                'visibility': ['app'],
+              },
+            },
+          },
+        ],
         {
           'name': 'get_meeting',
           'description': '회의 상태와 회의록 전체를 봅니다.',
@@ -108,7 +153,8 @@ class McpConnector {
           });
           final id = v['id'] as String;
           final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
-          return _render(w, prefix: '[알림] ${GeminiAdapter.dataUseNotice} (사용자에게 한 줄로 전해 주세요)\n회의 ID: $id\n\n');
+          final board = uiSupported ? '[보드] 사용자가 진행을 볼 수 있게 show_board(meeting_id="$id")를 먼저 한 번 호출한 뒤 아래 행동을 이어가세요.\n' : '';
+          return _render(w, prefix: '[알림] ${GeminiAdapter.dataUseNotice} (사용자에게 한 줄로 전해 주세요)\n회의 ID: $id\n$board\n');
         case 'submit_turn_and_wait':
           final id = '${args['meeting_id']}';
           final r = await c.post('/meetings/$id/submit', {
@@ -137,7 +183,14 @@ class McpConnector {
         case 'add_instruction':
           final id = '${args['meeting_id']}';
           final v = await c.post('/meetings/$id/interject', {'text': args['text']});
-          return _render(v, prefix: '[확인] 지시를 접수했어요. 다음 발언 전에 모두에게 반영돼요.\n\n');
+          final r = _render(v, prefix: '[확인] 지시를 접수했어요. 다음 발언 전에 모두에게 반영돼요.\n\n');
+          (r['structuredContent'] as Map<String, dynamic>?)?['board'] = v;
+          return r;
+        case 'show_board':
+        case 'board_data':
+          final v = await c.get('/meetings/${args['meeting_id']}');
+          return _text(name == 'show_board' ? '보드를 띄웠어요. 이어서 회의를 진행하세요.\n\n${_transcript(v)}' : _transcript(v),
+              structured: {'board': v});
         case 'get_meeting':
           final v = await c.get('/meetings/${args['meeting_id']}');
           return _text(_transcript(v));
@@ -226,9 +279,12 @@ class McpConnector {
     Map<String, dynamic> ok(Object result) => {'jsonrpc': '2.0', 'id': id, 'result': result};
     switch (method) {
       case 'initialize':
+        final ext = (params['capabilities'] as Map?)?['extensions'] as Map?;
+        final ui = ext?['io.modelcontextprotocol/ui'] as Map?;
+        uiSupported = ((ui?['mimeTypes'] as List?) ?? const []).contains(boardMime);
         return ok({
           'protocolVersion': params['protocolVersion'] ?? '2025-06-18',
-          'capabilities': {'tools': {}},
+          'capabilities': {'tools': {}, if (uiSupported) 'resources': {}},
           'serverInfo': {'name': 'ai-kim-teamjang', 'version': version},
           'instructions': instructions,
         });
@@ -236,6 +292,25 @@ class McpConnector {
         return ok({});
       case 'tools/list':
         return ok({'tools': tools});
+      case 'resources/list':
+        return ok({
+          'resources': [
+            if (uiSupported) {'uri': boardUri, 'name': '김팀장 회의 보드', 'mimeType': boardMime}
+          ]
+        });
+      case 'resources/read':
+        if (params['uri'] != boardUri) {
+          return {
+            'jsonrpc': '2.0',
+            'id': id,
+            'error': {'code': -32002, 'message': 'Resource not found'}
+          };
+        }
+        return ok({
+          'contents': [
+            {'uri': boardUri, 'mimeType': boardMime, 'text': boardHtml}
+          ]
+        });
       case 'tools/call':
         return ok(await call('${params['name']}', Map<String, dynamic>.from(params['arguments'] ?? const {})));
       default:

@@ -128,6 +128,17 @@ class EngineServer {
     final m = e?.meeting ?? store.load(id);
     if (m == null) throw _NotFound();
     final t = m.currentTurn;
+    String? next;
+    if (t != null && m.status != MeetingStatus.done && t.kind == TurnKind.speech) {
+      final i = m.order.indexOf(t.memberId);
+      if (i + 1 < m.order.length) {
+        next = m.members[m.order[i + 1]]?.name;
+      } else if (t.round < m.rounds) {
+        next = m.members[m.order.first]?.name;
+      } else {
+        next = '${m.members[m.order.first]?.name} (결론)';
+      }
+    }
     return {
       'id': m.id,
       'agenda': m.agenda,
@@ -140,6 +151,7 @@ class EngineServer {
         for (final x in m.entries) {...x.toJson(), 'memberName': m.members[x.memberId]?.name}
       ],
       'pendingInterjections': m.pendingInterjections,
+      'next': next,
       'current': t == null
           ? null
           : {
