@@ -166,7 +166,7 @@ class EngineServer {
       final id = '$kind:${members.length + 1}';
       members.add(Member(id: id, name: '${x['name'] ?? kind}', mode: kind == 'host' ? MemberMode.host : MemberMode.auto));
       kinds[id] = kind;
-      if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요 (키 설정 필요)');
+      if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요. 명령창에서 kimteam.exe set-gemini-key 로 무료 키를 먼저 등록해 주세요.');
     }
     final id = 'm${now().millisecondsSinceEpoch.toRadixString(36)}${Random().nextInt(1296).toRadixString(36)}';
     final meeting = Meeting(id: id, agenda: agenda, order: [for (final m in members) m.id], rounds: rounds);

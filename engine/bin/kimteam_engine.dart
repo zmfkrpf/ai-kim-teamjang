@@ -1,8 +1,8 @@
 // 김팀장 엔진 실행 파일 (kimteam-engine.exe)
 //
-//   kimteam-engine.exe                  엔진 실행 (이미 실행 중이면 조용히 끝남)
-//   kimteam-engine.exe set-gemini-key   Gemini 무료 키 등록 (화면에 표시되지 않음, DPAPI로 암호화 보관)
-//   kimteam-engine.exe status           실행 상태와 설정 확인
+// 같은 프로그램을 두 이름으로 배포한다.
+//   kimteam-engine.exe   창 없이 도는 엔진 (윈도우 GUI 서브시스템으로 표시만 바꿈)
+//   kimteam.exe          명령창용: set-gemini-key(키 등록), status(상태 확인)
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -21,8 +21,15 @@ Future<void> main(List<String> args) async {
       await setGeminiKey(paths);
     case 'status':
       await status(paths);
+    case 'self-test':
+      // DPAPI 암호화 왕복 확인 (CI용, 실제 키는 건드리지 않음)
+      final v = Vault(paths)..write('selftest', '김팀장-확인');
+      final ok = v.read('selftest') == '김팀장-확인';
+      v.delete('selftest');
+      stdout.writeln(ok ? 'SELFTEST OK' : 'SELFTEST FAIL');
+      if (!ok) exitCode = 1;
     default:
-      stdout.writeln('사용법: kimteam-engine.exe [serve | set-gemini-key | status]');
+      stdout.writeln('사용법: kimteam.exe [serve | set-gemini-key | status]');
       exitCode = 2;
   }
 }

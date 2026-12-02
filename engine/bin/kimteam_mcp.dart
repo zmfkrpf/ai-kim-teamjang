@@ -42,6 +42,7 @@ Future<void> main() async {
 
   final mcp = McpConnector(engine: engine);
   final out = stdout;
+  final pending = <Future<void>>[];
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     if (line.trim().isEmpty) continue;
     Map<String, dynamic> msg;
@@ -51,10 +52,15 @@ Future<void> main() async {
       continue;
     }
     // 긴 대기(최대 약 50초) 동안에도 다른 요청(ping 등)을 받을 수 있게 비동기로 처리
-    unawaited(mcp.handle(msg, version: version).then((r) {
+    final f = mcp.handle(msg, version: version).then((r) {
       if (r != null) out.writeln(jsonEncode(r));
-    }));
+    });
+    pending.add(f);
+    unawaited(f.whenComplete(() => pending.remove(f)));
   }
+  // 입력이 닫혀도 진행 중인 응답은 마저 보낸다
+  await Future.wait(List.of(pending));
+  await out.flush();
   heartbeat?.cancel();
   try {
     await client?.post('/bye');

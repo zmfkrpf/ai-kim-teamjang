@@ -1,0 +1,28 @@
+{
+  "manifest_version": "0.3",
+  "name": "ai-kim-teamjang",
+  "display_name": "AI김팀장",
+  "version": "__VERSION__",
+  "description": "Claude가 Gemini 등 다른 AI와 복사·붙여넣기 없이 회의하게 해 주는 김팀장 커넥터",
+  "long_description": "회의를 한 번 지시하면 Claude가 PM이 되어 Gemini 무료 키 팀원과 차례대로 토론하고 결론을 정리합니다. 회의록은 PC의 김팀장 엔진에 저장되어 김팀장 앱에서도 이어 볼 수 있습니다. 구독료 외 추가 비용 없이, 한도에 닿으면 멈춥니다.",
+  "author": { "name": "Jeff" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/zmfkrpf/ai-kim-teamjang" },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/kimteam-mcp.exe",
+    "mcp_config": {
+      "command": "${__dirname}/server/kimteam-mcp.exe",
+      "args": [],
+      "env": {}
+    }
+  },
+  "tools": [
+    { "name": "start_meeting", "description": "Claude와 Gemini가 참여하는 김팀장 회의 시작" },
+    { "name": "submit_turn_and_wait", "description": "내 차례 발언 제출 후 다음 차례까지 대기" },
+    { "name": "wait_next", "description": "다른 AI 발언 결과를 다시 기다리기" },
+    { "name": "add_instruction", "description": "회의 중 사용자 지시 전달" },
+    { "name": "get_meeting", "description": "회의록 보기" }
+  ],
+  "compatibility": { "platforms": ["win32"] }
+}

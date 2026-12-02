@@ -18,3 +18,24 @@ jobs:
           dart pub get
           dart analyze --fatal-infos
           dart test -r expanded
+
+  windows-engine:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Build engine and connector
+        shell: pwsh
+        run: ./engine/tool/build_windows.ps1 -Out "$env:RUNNER_TEMP/kim" -Mcpb ai-kim-teamjang.mcpb
+      - name: Smoke test on Windows
+        shell: pwsh
+        run: ./engine/tool/smoke_windows.ps1 -Out "$env:RUNNER_TEMP/kim"
+      - name: Package test build
+        shell: pwsh
+        run: Compress-Archive -Path "$env:RUNNER_TEMP/kim/*" -DestinationPath kimteam-engine-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m1-windows
+          path: |
+            ai-kim-teamjang.mcpb
+            kimteam-engine-windows.zip
