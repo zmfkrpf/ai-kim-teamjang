@@ -5,7 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:ai_kim_teamjang/board_core.dart';
+import 'package:ai_kim_board/board_core.dart'; // 빌드 때 lib/board_core.dart를 복사해 씀
 
 final board = BoardCore(BoardCore.defaultDir());
 

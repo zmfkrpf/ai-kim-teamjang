@@ -37,7 +37,12 @@ jobs:
         run: flutter build windows --release
 
       - name: Build board connector
-        run: dart compile exe bin/board_server.dart -o build/windows/x64/runner/Release/board_server.exe
+        shell: bash
+        run: |
+          cp lib/board_core.dart connector/lib/board_core.dart
+          cd connector
+          dart pub get
+          dart compile exe bin/board_server.dart -o ../build/windows/x64/runner/Release/board_server.exe
 
       - name: Smoke test board connector
         shell: pwsh
