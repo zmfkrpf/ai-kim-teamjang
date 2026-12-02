@@ -283,6 +283,12 @@ class TurnEngine {
     return _accept(t, members[t.memberId]!, text);
   }
 
+  /// 회의록에 알림을 남긴다 (예: 무료 키 데이터 활용 고지)
+  void addNotice(String text) {
+    _add(EntryKind.notice, text);
+    _commit('notice');
+  }
+
   /// 사용자 중간 개입. 다음 발언 전에 회의록에 들어간다.
   /// 끝난 회의에 개입하면 결론을 다시 정리하게 한다.
   void interject(String text) {

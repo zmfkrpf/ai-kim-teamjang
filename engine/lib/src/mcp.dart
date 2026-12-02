@@ -1,0 +1,252 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'client.dart';
+import 'gemini.dart';
+
+/// Claude 데스크톱용 김팀장 커넥터 (MCP 도구).
+///
+/// 무료·Pro Claude가 회의를 진행하는 방식:
+/// 1. start_meeting → Claude 차례 과업을 돌려준다.
+/// 2. Claude가 발언을 써서 submit_turn_and_wait → 엔진이 Gemini를 부르고 최대 약 50초 기다렸다가
+///    다음 Claude 차례 과업(Gemini 발언 포함)을 돌려준다.
+/// 3. 50초 안에 안 끝나면 "wait_next를 바로 호출하라"를 돌려준다. wait_next는 같은 작업의 결과만 조회한다.
+/// 4. 결론까지 반복. 사용자는 처음 한 번만 지시한다.
+class McpConnector {
+  final Future<EngineClient> Function() engine;
+  final Duration waitStep;
+  final int maxPolls;
+
+  /// 회의별 연속 wait_next 횟수 (진척이 있으면 0으로)
+  final Map<String, int> _polls = {};
+
+  McpConnector({required this.engine, this.waitStep = const Duration(seconds: 50), this.maxPolls = 6});
+
+  static const instructions = '김팀장 커넥터는 Claude가 Gemini 등 다른 AI와 자동으로 회의하게 해 줍니다. '
+      '사용자가 회의를 요청하면 start_meeting을 호출하세요. 도구 결과의 [다음 행동]을 사용자에게 묻지 말고 그대로 이어서 수행하세요. '
+      '당신 차례면 발언을 작성해 submit_turn_and_wait를, 진행 중이면 wait_next를 바로 호출합니다. '
+      '회의 도중 사용자가 새 지시를 주면 add_instruction으로 전달하세요.';
+
+  List<Map<String, dynamic>> get tools => [
+        {
+          'name': 'start_meeting',
+          'description': 'Claude(당신)와 Gemini가 참여하는 김팀장 회의를 시작합니다. 당신이 PM이며 첫 발언과 최종 결론을 맡습니다.',
+          'inputSchema': {
+            'type': 'object',
+            'properties': {
+              'agenda': {'type': 'string', 'description': '회의 안건 (사용자가 말한 그대로)'},
+              'rounds': {'type': 'integer', 'description': '토론 라운드 수 1~5, 기본 2', 'minimum': 1, 'maximum': 5},
+            },
+            'required': ['agenda'],
+          },
+        },
+        {
+          'name': 'submit_turn_and_wait',
+          'description': '당신 차례의 발언을 제출하고, 다른 AI의 발언이 끝날 때까지 최대 약 50초 기다려 다음 당신 차례를 받습니다. '
+              '같은 요청을 다시 보내도 중복 처리되지 않습니다.',
+          'inputSchema': {
+            'type': 'object',
+            'properties': {
+              'meeting_id': {'type': 'string'},
+              'turn_id': {'type': 'integer'},
+              'attempt_id': {'type': 'string'},
+              'text': {'type': 'string', 'description': '당신의 발언 또는 결론'},
+            },
+            'required': ['meeting_id', 'turn_id', 'attempt_id', 'text'],
+          },
+        },
+        {
+          'name': 'wait_next',
+          'description': '다른 AI가 아직 발언 중일 때 결과를 다시 기다립니다 (새 요청을 보내지 않고 같은 작업의 결과만 조회).',
+          'inputSchema': {
+            'type': 'object',
+            'properties': {
+              'meeting_id': {'type': 'string'},
+            },
+            'required': ['meeting_id'],
+          },
+        },
+        {
+          'name': 'add_instruction',
+          'description': '회의 도중 사용자의 새 지시를 전달합니다. 다음 발언 전에 모든 팀원에게 반영됩니다.',
+          'inputSchema': {
+            'type': 'object',
+            'properties': {
+              'meeting_id': {'type': 'string'},
+              'text': {'type': 'string'},
+            },
+            'required': ['meeting_id', 'text'],
+          },
+        },
+        {
+          'name': 'get_meeting',
+          'description': '회의 상태와 회의록 전체를 봅니다.',
+          'inputSchema': {
+            'type': 'object',
+            'properties': {
+              'meeting_id': {'type': 'string'},
+            },
+            'required': ['meeting_id'],
+          },
+        },
+      ];
+
+  /// 도구 하나 실행 → MCP tools/call 결과
+  Future<Map<String, dynamic>> call(String name, Map<String, dynamic> args) async {
+    try {
+      final c = await engine();
+      switch (name) {
+        case 'start_meeting':
+          final v = await c.post('/meetings', {
+            'agenda': args['agenda'],
+            'rounds': args['rounds'] ?? 2,
+            'members': [
+              {'kind': 'host', 'name': 'Claude'},
+              {'kind': 'gemini', 'name': 'Gemini'},
+            ],
+            'notices': [GeminiAdapter.dataUseNotice],
+          });
+          final id = v['id'] as String;
+          final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
+          return _render(w, prefix: '[알림] ${GeminiAdapter.dataUseNotice} (사용자에게 한 줄로 전해 주세요)\n회의 ID: $id\n\n');
+        case 'submit_turn_and_wait':
+          final id = '${args['meeting_id']}';
+          final r = await c.post('/meetings/$id/submit', {
+            'turnId': args['turn_id'],
+            'attemptId': args['attempt_id'],
+            'text': args['text'],
+          });
+          final outcome = r['outcome'];
+          if (outcome == 'outOfTurn' || outcome == 'conflict') {
+            return _render(r['meeting'], prefix: '[확인] 제출한 차례가 현재 차례와 맞지 않아 반영하지 않았어요 ($outcome). 아래 현재 상태를 따르세요.\n\n');
+          }
+          _polls[id] = 0;
+          final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
+          final pre = outcome == 'needsRewrite' ? '[확인] 결론을 쓰는 동안 사용자의 새 지시가 들어왔어요. 초안은 보관했고, 지시를 반영해 결론을 다시 써야 해요.\n\n' : '';
+          return _render(w, prefix: pre);
+        case 'wait_next':
+          final id = '${args['meeting_id']}';
+          final n = (_polls[id] ?? 0) + 1;
+          _polls[id] = n;
+          final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
+          if (w['status'] == 'running' && n >= maxPolls) {
+            return _text('[멈춤] 다른 AI의 응답이 너무 오래 걸리고 있어요. 더 기다리지 말고 사용자에게 상황을 알린 뒤 멈추세요. '
+                '엔진이 상한 시간이 지나면 그 차례를 실패로 정리하므로, 사용자가 원하면 나중에 wait_next로 이어갈 수 있어요.');
+          }
+          return _render(w);
+        case 'add_instruction':
+          final id = '${args['meeting_id']}';
+          final v = await c.post('/meetings/$id/interject', {'text': args['text']});
+          return _render(v, prefix: '[확인] 지시를 접수했어요. 다음 발언 전에 모두에게 반영돼요.\n\n');
+        case 'get_meeting':
+          final v = await c.get('/meetings/${args['meeting_id']}');
+          return _text(_transcript(v));
+        default:
+          return _text('알 수 없는 도구: $name', error: true);
+      }
+    } on EngineError catch (e) {
+      return _text('김팀장 엔진 오류: ${e.message}', error: true);
+    } on TimeoutException {
+      return _text('[다음 행동] 엔진 응답이 늦어요. wait_next를 호출해 이어서 기다리세요.');
+    } catch (e) {
+      return _text('김팀장 엔진에 연결하지 못했어요: $e', error: true);
+    }
+  }
+
+  Map<String, dynamic> _text(String t, {bool error = false, Map<String, dynamic>? structured}) => {
+        'content': [
+          {'type': 'text', 'text': t}
+        ],
+        if (structured != null) 'structuredContent': structured,
+        if (error) 'isError': true,
+      };
+
+  String _transcript(Map<String, dynamic> v) {
+    final b = StringBuffer('안건: ${v['agenda']}\n상태: ${v['status']} (${v['round']}/${v['rounds']}라운드)\n\n');
+    for (final e in (v['entries'] as List)) {
+      final who = switch (e['kind']) {
+        'interjection' => '팀장님',
+        'notice' => '알림',
+        'agenda' => '안건',
+        'draftConclusion' => '${e['memberName']} (결론 초안)',
+        _ => e['memberName'] ?? '',
+      };
+      b.writeln('- $who: ${e['text']}');
+    }
+    return b.toString();
+  }
+
+  /// 회의 상태 → Claude가 바로 따를 수 있는 다음 행동
+  Map<String, dynamic> _render(Map<String, dynamic> v, {String prefix = ''}) {
+    final id = v['id'];
+    final cur = v['current'] as Map<String, dynamic>?;
+    final structured = {
+      'meeting_id': id,
+      'status': v['status'],
+      if (cur != null) 'turn_id': cur['turnId'],
+      if (cur?['attemptId'] != null) 'attempt_id': cur!['attemptId'],
+    };
+    switch (v['status']) {
+      case 'waitingHost':
+        _polls[id] = 0;
+        final concl = cur!['kind'] == 'conclusion';
+        return _text(
+          '$prefix[다음 행동] 사용자에게 묻지 말고 지금 바로 ${concl ? '최종 결론' : '당신의 발언'}을 작성해 '
+          'submit_turn_and_wait(meeting_id="$id", turn_id=${cur['turnId']}, attempt_id="${cur['attemptId']}")를 호출하세요.\n\n'
+          '── 당신의 과업 ──\n${cur['instructions']}',
+          structured: structured,
+        );
+      case 'running':
+        return _text('$prefix[다음 행동] 다른 AI가 발언 중이에요. 사용자에게 묻지 말고 즉시 wait_next(meeting_id="$id")를 호출하세요.',
+            structured: structured);
+      case 'done':
+        _polls.remove(id);
+        final concl = (v['entries'] as List).lastWhere((e) => e['kind'] == 'conclusion', orElse: () => {'text': ''});
+        return _text('$prefix[완료] 회의가 끝났어요. 사용자에게 결론을 정리해 보고하세요. 회의록은 김팀장 앱에서도 볼 수 있어요.\n\n결론:\n${concl['text']}',
+            structured: structured);
+      case 'paused':
+        return _text('$prefix[멈춤] 참여 AI가 모두 사용 한도에 도달해 추가 결제 없이 멈췄어요. 사용자에게 알리고 멈추세요.\n\n${_lastNotice(v)}',
+            structured: structured);
+      case 'needsAttention':
+        return _text('$prefix[확인 필요] 사용자 확인이 필요한 상태예요. 아래 내용을 사용자에게 알리고 멈추세요.\n\n${_lastNotice(v)}',
+            structured: structured);
+      default:
+        return _text('$prefix상태: ${v['status']}', structured: structured);
+    }
+  }
+
+  String _lastNotice(Map<String, dynamic> v) =>
+      ((v['entries'] as List).lastWhere((e) => e['kind'] == 'notice', orElse: () => {'text': ''}))['text'] as String;
+
+  /// MCP JSON-RPC 메시지 하나 처리. 응답이 없으면 null.
+  Future<Map<String, dynamic>?> handle(Map<String, dynamic> msg, {String version = '0.3.0'}) async {
+    final id = msg['id'];
+    final method = msg['method'];
+    final params = Map<String, dynamic>.from(msg['params'] ?? const {});
+    Map<String, dynamic> ok(Object result) => {'jsonrpc': '2.0', 'id': id, 'result': result};
+    switch (method) {
+      case 'initialize':
+        return ok({
+          'protocolVersion': params['protocolVersion'] ?? '2025-06-18',
+          'capabilities': {'tools': {}},
+          'serverInfo': {'name': 'ai-kim-teamjang', 'version': version},
+          'instructions': instructions,
+        });
+      case 'ping':
+        return ok({});
+      case 'tools/list':
+        return ok({'tools': tools});
+      case 'tools/call':
+        return ok(await call('${params['name']}', Map<String, dynamic>.from(params['arguments'] ?? const {})));
+      default:
+        if (id == null) return null; // 알림
+        return {
+          'jsonrpc': '2.0',
+          'id': id,
+          'error': {'code': -32601, 'message': 'Method not found: $method'}
+        };
+    }
+  }
+
+  static String encode(Map<String, dynamic> m) => jsonEncode(m);
+}

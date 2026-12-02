@@ -1,0 +1,316 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'model.dart';
+import 'store.dart';
+import 'turn_engine.dart';
+
+/// 팀원 종류 → 어댑터. 실제 실행에서는 Gemini 어댑터, 시험에서는 가짜.
+typedef AdapterFactory = Adapter? Function(String kind, String memberId);
+
+/// 김팀장 엔진의 로컬 HTTP 창구.
+/// - 127.0.0.1에서만 열고, 실행마다 새 토큰을 만든다 (Authorization: Bearer).
+/// - Origin 헤더가 붙은 요청(브라우저)은 거부한다.
+/// - 토큰은 URL·로그·회의록에 쓰지 않는다.
+class EngineServer {
+  final Store store;
+  final AdapterFactory adapterFor;
+  final DateTime Function() now;
+  final void Function(String line)? log;
+
+  /// 클라이언트가 모두 떠난 뒤 이 시간이 지나고 실행 중인 요청이 없으면 꺼진다
+  final Duration idleGrace;
+  final Duration adapterTimeout;
+  final Future<void> Function()? onIdleExit;
+
+  late final String token;
+  HttpServer? _server;
+  final Map<String, TurnEngine> _engines = {};
+  final Map<String, Map<String, String>> _kinds = {}; // meetingId → memberId → kind
+  final Map<String, bool> _running = {};
+  final Map<String, bool> _again = {};
+  final _events = StreamController<EngineEvent>.broadcast();
+  final Map<String, DateTime> _clients = {};
+  late DateTime _started;
+  Timer? _idleTimer;
+
+  EngineServer({
+    required this.store,
+    required this.adapterFor,
+    DateTime Function()? now,
+    this.log,
+    this.idleGrace = const Duration(seconds: 45),
+    this.adapterTimeout = const Duration(seconds: 150),
+    this.onIdleExit,
+  }) : now = now ?? DateTime.now {
+    final r = Random.secure();
+    token = List.generate(32, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  int get port => _server!.port;
+
+  Future<void> start({int port = 0}) async {
+    _started = now();
+    _restoreAll();
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    _server!.listen(_handle);
+    if (onIdleExit != null) _idleTimer = Timer.periodic(const Duration(seconds: 5), (_) => _checkIdle());
+  }
+
+  Future<void> close() async {
+    _idleTimer?.cancel();
+    await _server?.close(force: true);
+    await _events.close();
+  }
+
+  // ───────────── 회의 관리 ─────────────
+
+  void _restoreAll() {
+    for (final id in store.meetingIds()) {
+      final m = store.load(id);
+      if (m == null || m.status == MeetingStatus.done) continue;
+      final kinds = {for (final mem in m.members.values) mem.id: mem.mode == MemberMode.host ? 'host' : (mem.id.split(':').first)};
+      _kinds[id] = kinds;
+      _engines[id] = TurnEngine.restore(
+        store: store,
+        meetingId: id,
+        adapters: _adapters(kinds),
+        now: now,
+        adapterTimeout: adapterTimeout,
+        onEvent: _events.add,
+      );
+      _kick(id);
+    }
+  }
+
+  Map<String, Adapter> _adapters(Map<String, String> kinds) => {
+        for (final e in kinds.entries) e.key: (e.value == 'host' ? const HostSeat() : adapterFor(e.value, e.key)) ?? const HostSeat()
+      };
+
+  /// 회의를 멈출 때까지 진행시킨다. 이미 진행 중이면 끝난 뒤 한 번 더 돈다.
+  void _kick(String id) {
+    if (_running[id] == true) {
+      _again[id] = true;
+      return;
+    }
+    _running[id] = true;
+    () async {
+      try {
+        do {
+          _again[id] = false;
+          await _engines[id]!.runUntilBlocked();
+        } while (_again[id] == true);
+      } catch (e) {
+        log?.call('meeting $id 진행 오류: $e');
+      } finally {
+        _running[id] = false;
+      }
+    }();
+  }
+
+  bool get _busy => _engines.values.any((e) => e.currentTurn?.status == TurnStatus.running);
+
+  void _checkIdle() {
+    final t = now();
+    if (t.difference(_started) < idleGrace) return;
+    final alive = _clients.values.any((seen) => t.difference(seen) < idleGrace);
+    if (!alive && !_busy) {
+      log?.call('연결된 화면이 없어 엔진을 종료해요');
+      _idleTimer?.cancel();
+      onIdleExit?.call();
+    }
+  }
+
+  Map<String, dynamic> view(String id) {
+    final e = _engines[id];
+    final m = e?.meeting ?? store.load(id);
+    if (m == null) throw _NotFound();
+    final t = m.currentTurn;
+    return {
+      'id': m.id,
+      'agenda': m.agenda,
+      'status': m.status.name,
+      'round': m.round,
+      'rounds': m.rounds,
+      'lastSeq': store.lastSeq,
+      'members': [for (final x in m.members.values) {...x.toJson(), 'kind': _kinds[id]?[x.id]}],
+      'entries': [
+        for (final x in m.entries) {...x.toJson(), 'memberName': m.members[x.memberId]?.name}
+      ],
+      'pendingInterjections': m.pendingInterjections,
+      'current': t == null
+          ? null
+          : {
+              'turnId': t.id,
+              'memberId': t.memberId,
+              'kind': t.kind.name,
+              'status': t.status.name,
+              if (t.status == TurnStatus.waitingHost) 'attemptId': t.attemptId,
+              if (t.status == TurnStatus.waitingHost) 'instructions': t.prompt,
+            },
+    };
+  }
+
+  Map<String, dynamic> createMeeting(Map<String, dynamic> body) {
+    final agenda = '${body['agenda'] ?? ''}'.trim();
+    if (agenda.isEmpty) throw _BadRequest('안건(agenda)이 비어 있어요');
+    final rounds = (body['rounds'] as num?)?.toInt().clamp(1, 5) ?? 2;
+    final list = (body['members'] as List?) ?? const [];
+    if (list.isEmpty) throw _BadRequest('팀원(members)이 없어요');
+    final members = <Member>[];
+    final kinds = <String, String>{};
+    for (final x in list) {
+      final kind = '${x['kind']}';
+      final id = '$kind:${members.length + 1}';
+      members.add(Member(id: id, name: '${x['name'] ?? kind}', mode: kind == 'host' ? MemberMode.host : MemberMode.auto));
+      kinds[id] = kind;
+      if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요 (키 설정 필요)');
+    }
+    final id = 'm${now().millisecondsSinceEpoch.toRadixString(36)}${Random().nextInt(1296).toRadixString(36)}';
+    final meeting = Meeting(id: id, agenda: agenda, order: [for (final m in members) m.id], rounds: rounds);
+    final e = TurnEngine(
+      meeting: meeting,
+      members: members,
+      adapters: _adapters(kinds),
+      now: now,
+      store: store,
+      adapterTimeout: adapterTimeout,
+      onEvent: _events.add,
+    );
+    _engines[id] = e;
+    _kinds[id] = kinds;
+    e.start();
+    for (final n in (body['notices'] as List? ?? const [])) {
+      e.addNotice('$n');
+    }
+    _kick(id);
+    return view(id);
+  }
+
+  TurnEngine _engine(String id) => _engines[id] ?? (throw _NotFound());
+
+  /// 회의가 사람(호스트)·사용자 쪽으로 넘어오거나 끝날 때까지 기다린다 (최대 [timeout]).
+  Future<Map<String, dynamic>> waitBlocked(String id, Duration timeout) async {
+    final e = _engine(id);
+    bool blocked() => e.meeting.status != MeetingStatus.running;
+    if (!blocked()) {
+      final done = Completer<void>();
+      final sub = _events.stream.where((x) => x.meetingId == id).listen((_) {
+        if (blocked() && !done.isCompleted) done.complete();
+      });
+      try {
+        await done.future.timeout(timeout);
+      } on TimeoutException {
+        // 아직 진행 중
+      } finally {
+        await sub.cancel();
+      }
+    }
+    return view(id);
+  }
+
+  // ───────────── HTTP ─────────────
+
+  Future<void> _handle(HttpRequest req) async {
+    final res = req.response;
+    try {
+      if (req.headers.value('origin') != null) throw _Forbidden('브라우저 접속은 허용하지 않아요');
+      if (req.headers.value(HttpHeaders.authorizationHeader) != 'Bearer $token') throw _Forbidden('인증 실패');
+      final client = req.headers.value('x-kimteam-client');
+      if (client != null) _clients[client] = now();
+
+      final seg = req.uri.pathSegments;
+      final body = req.method == 'POST' ? await _body(req) : const <String, dynamic>{};
+      Object? out;
+      switch ((req.method, seg)) {
+        case ('GET', ['health']):
+          out = {'ok': true, 'pid': pid};
+        case ('POST', ['hello']):
+          out = {'ok': true};
+        case ('POST', ['bye']):
+          if (client != null) _clients.remove(client);
+          out = {'ok': true};
+        case ('GET', ['meetings']):
+          out = [
+            for (final id in store.meetingIds().reversed)
+              if (store.load(id) case final m?) {'id': m.id, 'agenda': m.agenda, 'status': m.status.name}
+          ];
+        case ('POST', ['meetings']):
+          out = createMeeting(body);
+        case ('GET', ['meetings', final id]):
+          out = view(id);
+        case ('GET', ['meetings', final id, 'wait']):
+          final sec = int.tryParse(req.uri.queryParameters['timeout'] ?? '') ?? 50;
+          out = await waitBlocked(id, Duration(seconds: sec.clamp(0, 55)));
+        case ('POST', ['meetings', final id, 'submit']):
+          final e = _engine(id);
+          final outcome = e.submitHostTurn(
+            meetingId: id,
+            turnId: (body['turnId'] as num).toInt(),
+            attemptId: '${body['attemptId']}',
+            text: '${body['text'] ?? ''}',
+          );
+          _kick(id);
+          out = {'outcome': outcome.name, 'meeting': view(id)};
+        case ('POST', ['meetings', final id, 'interject']):
+          _engine(id).interject('${body['text'] ?? ''}');
+          _kick(id);
+          out = view(id);
+        case ('POST', ['meetings', final id, 'resume']):
+          _engine(id).resume();
+          _kick(id);
+          out = view(id);
+        case ('POST', ['meetings', final id, 'members', final mid, 'resume']):
+          _engine(id).resumeMember(mid);
+          _kick(id);
+          out = view(id);
+        case ('GET', ['events']):
+          final after = int.tryParse(req.uri.queryParameters['after'] ?? '0') ?? 0;
+          out = [for (final x in store.eventsAfter(after, meetingId: req.uri.queryParameters['meeting'])) x.toJson()];
+        default:
+          throw _NotFound();
+      }
+      _json(res, 200, out);
+    } on _Forbidden catch (e) {
+      _json(res, 403, {'error': e.message});
+    } on _NotFound {
+      _json(res, 404, {'error': '없는 주소나 회의예요'});
+    } on _BadRequest catch (e) {
+      _json(res, 400, {'error': e.message});
+    } catch (e) {
+      log?.call('요청 처리 오류 ${req.method} ${req.uri.path}: $e');
+      _json(res, 500, {'error': '$e'});
+    }
+  }
+
+  Future<Map<String, dynamic>> _body(HttpRequest req) async {
+    final text = await utf8.decoder.bind(req).join();
+    if (text.trim().isEmpty) return {};
+    try {
+      return Map<String, dynamic>.from(jsonDecode(text));
+    } catch (_) {
+      throw _BadRequest('JSON 형식이 아니에요');
+    }
+  }
+
+  void _json(HttpResponse res, int code, Object? body) {
+    res.statusCode = code;
+    res.headers.contentType = ContentType.json;
+    res.add(utf8.encode(jsonEncode(body)));
+    res.close();
+  }
+}
+
+class _Forbidden implements Exception {
+  final String message;
+  _Forbidden(this.message);
+}
+
+class _NotFound implements Exception {}
+
+class _BadRequest implements Exception {
+  final String message;
+  _BadRequest(this.message);
+}

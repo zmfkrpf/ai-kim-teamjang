@@ -9,6 +9,7 @@ environment:
 dependencies:
   # 2.x 고정: 3.x는 빌드 훅(native assets)을 써서 dart compile exe와 맞지 않음
   sqlite3: '>=2.4.0 <3.0.0'
+  ffi: ^2.1.0
 
 dev_dependencies:
   test: ^1.25.0
