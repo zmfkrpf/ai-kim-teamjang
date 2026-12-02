@@ -1,0 +1,20 @@
+name: Engine tests (work branches)
+
+on:
+  push:
+    branches-ignore: [main]
+
+jobs:
+  engine-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Install SQLite
+        run: sudo apt-get install -y libsqlite3-dev
+      - name: Test engine
+        working-directory: engine
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test -r expanded

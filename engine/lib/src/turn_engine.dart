@@ -1,166 +1,347 @@
+import 'dart:async';
+
 import 'model.dart';
+import 'store.dart';
 
 /// 팀원 하나의 AI 연결부. 과업 하나를 받아 결과 하나를 돌려준다.
 abstract class Adapter {
   Future<TurnResult> perform(TurnTask task);
 }
 
-/// 회의 진행 규칙. 화면·저장과 분리된 상태 머신.
+/// 호스트 팀원용 자리표시 어댑터 (실제 발언은 submitHostTurn으로 들어옴)
+class HostSeat implements Adapter {
+  const HostSeat();
+  @override
+  Future<TurnResult> perform(TurnTask task) async => const WaitForHost();
+}
+
+/// 회의 진행 규칙. 화면과 분리된 상태 머신이며, 모든 변경은 저장소에 한 트랜잭션씩 확정된다.
 ///
 /// 규칙
-/// - 라운드 안에서는 정해진 순서대로 말한다. 뒷사람은 회의록 전체를 받는다.
-/// - 사용자 개입은 진행 중 발언을 끊지 않고 다음 차례 직전에 들어간다.
-/// - 한도에 걸린 팀원만 멈추고 나머지로 계속한다. 모두 멈추면 회의가 일시정지된다.
-/// - 호스트 팀원(Claude 데스크톱) 차례에는 제출이 올 때까지 기다린다.
-/// - 마지막 라운드가 끝나면 PM(첫 번째 팀원, 멈췄으면 다음 사람)이 결론을 정리한다.
+/// 1. 한 차례는 한 번만 실행된다. 외부 AI를 부르기 전에 저장소에서 차례를 선점한다.
+/// 2. 답은 그 차례·그 실행 시도의 것만 받는다 (회의 ID + 차례 ID + 시도 ID).
+/// 3. 사용자 개입은 진행 중 발언을 끊지 않고 '다음 발언 전'에 회의록에 들어간다.
+///    결론 작성 중 들어온 개입은 초안을 보존하고 결론을 다시 쓰게 한다.
+/// 4. 한도에 걸린 팀원만 멈춘다. 초기화 시각은 공급자가 알려줄 때만 쓰고, 모르면 자동 복귀하지 않는다.
+/// 5. 유효한 결론이 저장될 때만 회의가 끝난다. 결론 실패는 '확인 필요' 상태로 남는다.
+/// 6. 엔진이 비정상 종료되면 실행 중이던 차례는 '확인 필요'로 복원하고 자동 재발송하지 않는다.
 class TurnEngine {
   final Meeting meeting;
-  final Map<String, Member> members;
   final Map<String, Adapter> adapters;
   final DateTime Function() now;
+  final Store store;
 
-  /// 상태가 바뀔 때마다 호출 (저장·화면 갱신용)
-  final void Function(Meeting meeting)? onChange;
+  /// 외부 AI 한 차례의 상한 시간. 넘으면 실패로 확정해 무한 대기를 끊는다.
+  final Duration adapterTimeout;
+
+  /// 확정된 이벤트 알림 (화면·커넥터 갱신용)
+  final void Function(EngineEvent event)? onEvent;
 
   TurnEngine({
     required this.meeting,
-    required List<Member> members,
+    List<Member> members = const [],
     required this.adapters,
     DateTime Function()? now,
-    this.onChange,
-  })  : members = {for (final m in members) m.id: m},
-        now = now ?? DateTime.now;
+    Store? store,
+    this.adapterTimeout = const Duration(seconds: 150),
+    this.onEvent,
+  })  : now = now ?? DateTime.now,
+        store = store ?? SqliteStore.memory() {
+    for (final m in members) {
+      meeting.members.putIfAbsent(m.id, () => m);
+    }
+  }
 
-  bool _concluding = false;
+  /// 저장된 회의를 다시 연다. 실행 중이던 차례는 결과를 알 수 없으므로 'review'로 바꾼다.
+  factory TurnEngine.restore({
+    required Store store,
+    required String meetingId,
+    required Map<String, Adapter> adapters,
+    DateTime Function()? now,
+    Duration adapterTimeout = const Duration(seconds: 150),
+    void Function(EngineEvent event)? onEvent,
+  }) {
+    final m = store.load(meetingId);
+    if (m == null) throw StateError('회의 $meetingId 가 없어요');
+    final e = TurnEngine(meeting: m, adapters: adapters, now: now, store: store, adapterTimeout: adapterTimeout, onEvent: onEvent);
+    e._recover();
+    return e;
+  }
+
+  Map<String, Member> get members => meeting.members;
+  Turn? get currentTurn => meeting.currentTurn;
+
+  /// 지금 차례의 팀원
+  Member? get currentMember {
+    final t = currentTurn;
+    if (t == null || meeting.status == MeetingStatus.done) return null;
+    return members[t.memberId];
+  }
+
+  // ───────────── 저장 ─────────────
+
+  int _commit(String event, {List<Turn> turns = const [], int? turnId}) {
+    final seq = store.commit(meeting: meeting, turns: turns, event: event, turnId: turnId);
+    onEvent?.call(EngineEvent(seq, meeting.id, event, turnId));
+    return seq;
+  }
 
   void _add(EntryKind kind, String text, {String? memberId}) {
     meeting.entries.add(Entry(kind: kind, text: text, memberId: memberId, round: meeting.round, at: now()));
   }
 
-  void _changed() => onChange?.call(meeting);
+  Turn _newTurn(int round, String memberId, TurnKind kind) {
+    final t = Turn(
+      id: meeting.turns.isEmpty ? 1 : meeting.turns.last.id + 1,
+      meetingId: meeting.id,
+      round: round,
+      memberId: memberId,
+      kind: kind,
+    );
+    meeting.turns.add(t);
+    return t;
+  }
+
+  // ───────────── 진행 ─────────────
 
   void start() {
     if (meeting.status != MeetingStatus.draft) return;
-    _add(EntryKind.agenda, meeting.agenda);
     meeting.status = MeetingStatus.running;
-    _changed();
-  }
-
-  /// 사용자 중간 개입. 언제든 받을 수 있고, 다음 차례 직전에 회의록에 들어간다.
-  void interject(String text) {
-    final t = text.trim();
-    if (t.isEmpty) return;
-    meeting.pendingInterjections.add(t);
-    // 일시정지·종료 상태에서 개입하면 다시 진행할 수 있게 한다
-    if (meeting.status == MeetingStatus.paused) meeting.status = MeetingStatus.running;
-    _changed();
-  }
-
-  void _flushInterjections() {
-    for (final t in meeting.pendingInterjections) {
-      _add(EntryKind.interjection, t);
-    }
-    meeting.pendingInterjections.clear();
-  }
-
-  Member? get currentMember {
-    if (meeting.status == MeetingStatus.done) return null;
-    if (_concluding) return _concluder();
-    return members[meeting.order[meeting.cursor]];
-  }
-
-  Member? _concluder() {
-    for (final id in meeting.order) {
-      final m = members[id]!;
-      if (!m.isPausedAt(now())) return m;
-    }
-    return null;
-  }
-
-  void _advance() {
-    meeting.cursor++;
-    if (meeting.cursor >= meeting.order.length) {
-      meeting.cursor = 0;
-      if (meeting.round >= meeting.rounds) {
-        _concluding = true;
-      } else {
-        meeting.round++;
-      }
-    }
+    _add(EntryKind.agenda, meeting.agenda);
+    final t = _newTurn(1, meeting.order.first, TurnKind.speech);
+    _commit('meeting_started', turns: [t], turnId: t.id);
   }
 
   bool _allPaused() => meeting.order.every((id) => members[id]!.isPausedAt(now()));
 
-  /// 차례 하나를 진행한다. 진행했으면 true, 더 진행할 수 없으면(대기·멈춤·완료) false.
+  /// 결론 담당: PM부터 순서대로, 멈추지 않은 첫 팀원
+  String? _concluder() {
+    for (final id in meeting.order) {
+      if (!members[id]!.isPausedAt(now())) return id;
+    }
+    return null;
+  }
+
+  /// 끝난 차례 다음에 올 차례를 만든다. 만들 수 없으면 null.
+  Turn? _makeNext(Turn last) {
+    if (last.kind == TurnKind.conclusion) {
+      // 결론이 건너뛰어졌을 때만 다른 팀원에게 다시 맡긴다
+      if (last.status != TurnStatus.skipped) return null;
+      final who = _concluder();
+      return who == null ? null : _newTurn(last.round, who, TurnKind.conclusion);
+    }
+    final i = meeting.order.indexOf(last.memberId);
+    if (i + 1 < meeting.order.length) return _newTurn(last.round, meeting.order[i + 1], TurnKind.speech);
+    if (last.round < meeting.rounds) return _newTurn(last.round + 1, meeting.order.first, TurnKind.speech);
+    final who = _concluder();
+    return who == null ? null : _newTurn(last.round, who, TurnKind.conclusion);
+  }
+
+  /// 차례 하나를 진행한다. 진행했으면 true, 더 진행할 수 없으면(대기·멈춤·확인 필요·완료) false.
+  /// 같은 차례가 이미 실행 중이면 아무것도 보내지 않고 false를 돌려준다.
   Future<bool> step() async {
     if (meeting.status == MeetingStatus.draft) start();
-    if (meeting.status == MeetingStatus.done || meeting.status == MeetingStatus.waitingHost) return false;
-    if (meeting.status == MeetingStatus.paused) {
-      if (_allPaused()) return false;
-      meeting.status = MeetingStatus.running;
-    }
-    if (_allPaused()) {
-      meeting.status = MeetingStatus.paused;
-      _add(EntryKind.notice, '모든 팀원이 사용 한도에 도달해 회의를 잠시 멈췄어요. 리셋되면 이어서 진행해요.');
-      _changed();
+    if (const {MeetingStatus.done, MeetingStatus.needsAttention, MeetingStatus.waitingHost}.contains(meeting.status)) {
       return false;
     }
 
-    final m = _concluding ? _concluder()! : members[meeting.order[meeting.cursor]]!;
-    if (!_concluding && m.isPausedAt(now())) {
-      _add(EntryKind.notice, '${m.name}은(는) 한도에 걸려 이번 차례를 건너뛰어요.', memberId: m.id);
-      _advance();
-      _changed();
+    if (_allPaused()) {
+      if (meeting.status != MeetingStatus.paused) {
+        meeting.status = MeetingStatus.paused;
+        _add(EntryKind.notice, '모든 팀원이 사용 한도에 도달해 회의를 잠시 멈췄어요. 추가 결제 없이 기다려요.');
+        _commit('meeting_paused');
+      }
+      return false;
+    }
+    if (meeting.status == MeetingStatus.paused) meeting.status = MeetingStatus.running;
+
+    var t = currentTurn!;
+    if (t.finished) {
+      final next = _makeNext(t);
+      if (next == null) return false;
+      _commit('turn_created', turns: [next], turnId: next.id);
+      t = next;
+    }
+    if (t.status != TurnStatus.ready) return false; // 실행 중·호스트 대기·확인 필요
+
+    final member = members[t.memberId]!;
+    if (member.isPausedAt(now())) {
+      t.status = TurnStatus.skipped;
+      t.result = 'paused';
+      _add(EntryKind.notice, '${member.name}은(는) 한도에 걸려 이번 차례를 건너뛰어요.', memberId: member.id);
+      _commit('turn_skipped', turns: [t], turnId: t.id);
       return true;
     }
 
-    _flushInterjections();
-    final task = TurnTask(meeting: meeting, member: m, conclude: _concluding);
-    final r = await adapters[m.id]!.perform(task);
-    switch (r) {
-      case Spoke(:final text):
-        _record(m, text);
-      case WaitForHost():
-        meeting.status = MeetingStatus.waitingHost;
-      case LimitHit(:final resetAt):
-        m.pausedUntil = resetAt ?? now().add(const Duration(hours: 5));
-        _add(EntryKind.notice, '${m.name}이(가) 사용 한도에 도달했어요. 추가 결제 없이 멈추고 리셋 후 다시 참여해요.', memberId: m.id);
-        if (!_concluding) _advance();
-      case Failed(:final message):
-        _add(EntryKind.notice, '${m.name} 오류: $message (이번 차례는 건너뛰어요)', memberId: m.id);
-        if (_concluding) {
-          meeting.status = MeetingStatus.done;
-        } else {
-          _advance();
-        }
+    // 다음 발언 전에 사용자 개입을 회의록에 넣는다
+    if (meeting.pendingInterjections.isNotEmpty) {
+      for (final x in meeting.pendingInterjections) {
+        _add(EntryKind.interjection, x);
+      }
+      meeting.pendingInterjections.clear();
+      _commit('interjections_applied');
     }
-    _changed();
+
+    // 차례 선점 (한 번만 성공) → 그 뒤에만 외부로 보낸다
+    final attempt = newAttemptId();
+    final draft = Turn.fromJson(t.toJson())..attemptId = attempt;
+    final task = TurnTask.snapshot(meeting: meeting, turn: draft, member: member, members: members);
+    if (!store.claimTurn(meeting, t, attempt, task.instructions, meeting.version)) return false;
+    t
+      ..status = TurnStatus.running
+      ..attemptId = attempt
+      ..prompt = task.instructions
+      ..versionAtDispatch = meeting.version;
+    onEvent?.call(EngineEvent(store.lastSeq, meeting.id, 'started', t.id));
+
+    if (member.mode == MemberMode.host) {
+      _waitHost(t);
+      return true;
+    }
+
+    TurnResult r;
+    try {
+      r = await adapters[member.id]!.perform(task).timeout(adapterTimeout);
+    } on TimeoutException {
+      r = Failed('응답 시간 초과 (${adapterTimeout.inSeconds}초)');
+    } catch (e) {
+      r = Failed('$e');
+    }
+    // 그 사이 이 차례가 다른 결과로 정리됐다면 늦게 온 답은 버린다
+    if (t.status != TurnStatus.running || t.attemptId != attempt) return true;
+    _apply(t, member, r);
     return true;
   }
 
-  void _record(Member m, String text) {
-    if (_concluding) {
+  void _waitHost(Turn t) {
+    t.status = TurnStatus.waitingHost;
+    meeting.status = MeetingStatus.waitingHost;
+    _commit('waiting_host', turns: [t], turnId: t.id);
+  }
+
+  void _apply(Turn t, Member m, TurnResult r) {
+    switch (r) {
+      case Spoke(:final text):
+        _accept(t, m, text);
+      case WaitForHost():
+        _waitHost(t);
+      case LimitHit(:final resetAt, :final detail):
+        m.paused = true;
+        m.resetAt = resetAt;
+        t.status = TurnStatus.skipped;
+        t.result = 'limit${detail == null ? '' : ': $detail'}';
+        final when = resetAt == null ? '초기화 시각 미확인 · 확인 후 다시 참여시켜 주세요' : '초기화 예정 ${resetAt.toLocal()}';
+        _add(EntryKind.notice, '${m.name}이(가) 사용 한도에 도달했어요. 추가 결제 없이 멈춰요 ($when).', memberId: m.id);
+        _commit('limit_hit', turns: [t], turnId: t.id);
+      case Failed(:final message):
+        t.status = TurnStatus.failed;
+        t.result = message;
+        if (t.kind == TurnKind.conclusion) {
+          meeting.status = MeetingStatus.needsAttention;
+          _add(EntryKind.notice, '${m.name}의 결론 작성이 실패했어요 ($message). 다시 시도할 수 있어요.', memberId: m.id);
+        } else {
+          _add(EntryKind.notice, '${m.name} 오류: $message (이번 차례는 건너뛰어요)', memberId: m.id);
+        }
+        _commit('turn_failed', turns: [t], turnId: t.id);
+    }
+  }
+
+  SubmitOutcome _accept(Turn t, Member m, String text) {
+    t.result = text;
+    // 결론 작성 중 들어온 개입: 초안은 보존하고 최신 지시로 결론을 다시 쓴다
+    if (t.kind == TurnKind.conclusion && meeting.pendingInterjections.isNotEmpty) {
+      t.status = TurnStatus.superseded;
+      _add(EntryKind.draftConclusion, text, memberId: m.id);
+      final again = _newTurn(t.round, m.id, TurnKind.conclusion);
+      meeting.status = MeetingStatus.running;
+      _commit('conclusion_superseded', turns: [t, again], turnId: t.id);
+      return SubmitOutcome.needsRewrite;
+    }
+    t.status = TurnStatus.done;
+    if (t.kind == TurnKind.conclusion) {
       _add(EntryKind.conclusion, text, memberId: m.id);
       meeting.status = MeetingStatus.done;
-      _concluding = false;
+      _commit('meeting_done', turns: [t], turnId: t.id);
     } else {
       _add(EntryKind.speech, text, memberId: m.id);
-      _advance();
+      meeting.status = MeetingStatus.running;
+      _commit('completed', turns: [t], turnId: t.id);
     }
+    return SubmitOutcome.accepted;
   }
 
   /// 호스트 팀원(Claude 데스크톱)이 자기 차례 발언을 제출한다.
-  void submitHostTurn(String memberId, String text) {
-    final m = currentMember;
-    if (meeting.status != MeetingStatus.waitingHost || m == null || m.id != memberId) {
-      throw StateError('지금은 $memberId 차례가 아니에요');
+  /// 같은 요청을 다시 보내면 기존 결과를 돌려주고 현재 차례는 바뀌지 않는다.
+  SubmitOutcome submitHostTurn({required String meetingId, required int turnId, required String attemptId, required String text}) {
+    if (meetingId != meeting.id) return SubmitOutcome.outOfTurn;
+    final t = meeting.turns.where((x) => x.id == turnId).firstOrNull;
+    if (t == null || t.attemptId != attemptId) return SubmitOutcome.outOfTurn;
+    if (t.status == TurnStatus.done || t.status == TurnStatus.superseded) {
+      return t.result == text ? SubmitOutcome.duplicate : SubmitOutcome.conflict;
     }
-    meeting.status = MeetingStatus.running;
-    _record(m, text);
-    _changed();
+    if (t.status != TurnStatus.waitingHost || meeting.status != MeetingStatus.waitingHost) return SubmitOutcome.outOfTurn;
+    return _accept(t, members[t.memberId]!, text);
   }
 
-  /// 기다림·멈춤·완료가 될 때까지 계속 진행한다.
+  /// 사용자 중간 개입. 다음 발언 전에 회의록에 들어간다.
+  /// 끝난 회의에 개입하면 결론을 다시 정리하게 한다.
+  void interject(String text) {
+    final x = text.trim();
+    if (x.isEmpty) return;
+    meeting.pendingInterjections.add(x);
+    if (meeting.status == MeetingStatus.done) {
+      final who = _concluder();
+      if (who != null) {
+        final t = _newTurn(meeting.round, who, TurnKind.conclusion);
+        meeting.status = MeetingStatus.running;
+        _commit('interjected', turns: [t], turnId: t.id);
+        return;
+      }
+    }
+    _commit('interjected');
+  }
+
+  /// 한도로 멈춘 팀원을 사용자가 다시 참여시킨다 (초기화 시각 미확인일 때)
+  void resumeMember(String memberId) {
+    final m = members[memberId];
+    if (m == null) return;
+    m.paused = false;
+    m.resetAt = null;
+    if (meeting.status == MeetingStatus.paused) meeting.status = MeetingStatus.running;
+    _commit('member_resumed');
+  }
+
+  /// '확인 필요' 상태에서 이어 가기. 결과를 알 수 없는 차례는 건너뛰고, 실패한 결론은 다시 맡긴다.
+  void resume() {
+    if (meeting.status != MeetingStatus.needsAttention) return;
+    final changed = <Turn>[];
+    for (final t in meeting.turns.where((t) => t.status == TurnStatus.review)) {
+      t.status = TurnStatus.failed;
+      t.result = '결과 확인 불가 (사용자가 건너뜀)';
+      changed.add(t);
+    }
+    final last = currentTurn!;
+    if (last.kind == TurnKind.conclusion && last.status == TurnStatus.failed) {
+      final who = _concluder();
+      if (who != null) changed.add(_newTurn(last.round, who, TurnKind.conclusion));
+    }
+    meeting.status = MeetingStatus.running;
+    _commit('resumed', turns: changed);
+  }
+
+  void _recover() {
+    final running = meeting.turns.where((t) => t.status == TurnStatus.running).toList();
+    if (running.isEmpty) return;
+    for (final t in running) {
+      t.status = TurnStatus.review;
+      _add(EntryKind.notice, '${members[t.memberId]?.name ?? t.memberId}에게 보낸 요청의 결과를 알 수 없어요. 자동으로 다시 보내지 않아요.',
+          memberId: t.memberId);
+    }
+    meeting.status = MeetingStatus.needsAttention;
+    _commit('needs_review', turns: running, turnId: running.first.id);
+  }
+
+  /// 기다림·멈춤·확인 필요·완료가 될 때까지 계속 진행한다.
   Future<void> runUntilBlocked() async {
     while (await step()) {}
   }

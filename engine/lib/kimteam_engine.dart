@@ -2,4 +2,5 @@
 library;
 
 export 'src/model.dart';
+export 'src/store.dart';
 export 'src/turn_engine.dart';
