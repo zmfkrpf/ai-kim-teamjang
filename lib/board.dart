@@ -8,6 +8,12 @@ import 'package:path_provider/path_provider.dart';
 import 'board_core.dart';
 import 'models.dart';
 
+/// 사용자가 일감을 건너뛰거나 취소했을 때
+class TaskSkipped implements Exception {
+  @override
+  String toString() => '이번 차례를 건너뛰었어요';
+}
+
 /// 앱 쪽 업무 게시판. 구독 팀원(데스크톱 연결·직접 전달)의 일감을 올리고 결과를 기다린다.
 class Board extends ChangeNotifier {
   Board._();
@@ -93,10 +99,10 @@ class Board extends ChangeNotifier {
     final c = await core();
     while (true) {
       final t = await c.read(id);
-      if (t == null) throw Exception('일감이 사라졌어요');
+      if (t == null) throw TaskSkipped();
       if (t.status == 'done') return t.result ?? '';
-      if (t.status == 'cancelled') throw Exception('일감이 취소됐어요');
-      if (cancelled?.call() ?? false) throw Exception('멈췄어요');
+      if (t.status == 'cancelled') throw TaskSkipped();
+      if (cancelled?.call() ?? false) throw TaskSkipped();
       await Future<void>.delayed(const Duration(seconds: 2));
     }
   }

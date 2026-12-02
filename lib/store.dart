@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -47,6 +48,17 @@ class Store extends ChangeNotifier {
     } catch (e) {
       debugPrint('load failed: $e');
     }
+    // 이름이 겹치는 팀원(예전 버전의 "Claude-구독" 두 명 등)에게 별명을 붙여 구분한다
+    final seen = <String>{};
+    var renamed = false;
+    for (final m in members) {
+      if (seen.contains(m.label) || m.label.endsWith('-구독')) {
+        m.label = suggestMemberName(m.provider, {...seen, ...members.map((x) => x.label)});
+        renamed = true;
+      }
+      seen.add(m.label);
+    }
+    if (renamed) unawaited(save());
     // 앱이 꺼졌을 때 돌고 있던 작업은 '멈춤'으로 표시
     for (final p in projects) {
       if (p.status == ProjectStatus.running) p.status = ProjectStatus.paused;

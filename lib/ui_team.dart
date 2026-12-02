@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,6 +9,7 @@ import 'llm.dart';
 import 'models.dart';
 import 'store.dart';
 import 'ui_common.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class TeamScreen extends StatelessWidget {
   const TeamScreen({super.key});
@@ -130,7 +133,8 @@ class TeamScreen extends StatelessWidget {
 class AddSubscriptionScreen extends StatefulWidget {
   final Provider provider;
   final Member? edit;
-  const AddSubscriptionScreen({required this.provider, this.edit, super.key});
+  final bool checkOnly; // 연결 점검만 할 때
+  const AddSubscriptionScreen({required this.provider, this.edit, this.checkOnly = false, super.key});
   @override
   State<AddSubscriptionScreen> createState() => _AddSubscriptionScreenState();
 }
@@ -139,6 +143,7 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
   late final TextEditingController _label;
   late Channel _channel;
   bool _connected = false;
+  DateTime? _seen;
   String? _msg;
 
   ProviderInfo get info => providerInfo[widget.provider]!;
@@ -148,15 +153,29 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
   void initState() {
     super.initState();
     final e = widget.edit;
-    _label = TextEditingController(text: e?.label ?? '${info.name}-구독');
+    _label = TextEditingController(text: e?.label ?? suggestMemberName(widget.provider, Store.i.members.map((m) => m.label)));
     _channel = e?.channel ?? (canDesktop ? Channel.board : Channel.relay);
     _check();
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _check());
+  }
+
+  Timer? _poll;
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
   }
 
   Future<void> _check() async {
     if (!canDesktop) return;
     final c = await DesktopSetup.isConnected();
-    if (mounted) setState(() => _connected = c);
+    final seen = await DesktopSetup.lastSeen();
+    if (mounted) {
+      setState(() {
+        _connected = c;
+        _seen = seen;
+      });
+    }
   }
 
   Future<void> _connect() async {
@@ -168,7 +187,10 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
 
   Future<void> _save() async {
     final m = widget.edit ?? Member(id: newId(), provider: widget.provider, label: '', model: '');
-    m.label = _label.text.trim().isEmpty ? '${info.name}-구독' : _label.text.trim();
+    final others = Store.i.members.where((x) => x.id != m.id).map((x) => x.label).toSet();
+    var label = _label.text.trim();
+    if (label.isEmpty || others.contains(label)) label = suggestMemberName(widget.provider, others);
+    m.label = label;
     m.model = '구독 계정';
     m.channel = _channel;
     m.intern = false;
@@ -182,9 +204,9 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: TwoLineTitle('${info.name} 구독 팀원', '내 구독 계정 연결 · 추가 비용 없음')),
+      appBar: AppBar(title: TwoLineTitle(widget.checkOnly ? 'Claude 데스크톱 연결 점검' : '${info.name} 구독 팀원', '내 구독 계정 연결 · 추가 비용 없음')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
-        CardBox(
+        if (!widget.checkOnly) CardBox(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Avatar(Member(id: '', provider: widget.provider, label: '', model: ''), size: 40),
@@ -197,7 +219,19 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
               ),
             ]),
             const SizedBox(height: 12),
-            TextField(controller: _label, decoration: const InputDecoration(labelText: '팀원 이름')),
+            TextField(
+              controller: _label,
+              decoration: InputDecoration(
+                labelText: '팀원 별명',
+                suffixIcon: IconButton(
+                  tooltip: '다른 별명 뽑기',
+                  icon: const Icon(Icons.casino_outlined),
+                  onPressed: () => setState(() => _label.text = suggestMemberName(
+                      widget.provider, Store.i.members.map((m) => m.label),
+                      notThis: _label.text)),
+                ),
+              ),
+            ),
             const SizedBox(height: 12),
             const Text('일하는 방식', style: TextStyle(fontWeight: FontWeight.w500)),
             if (canDesktop)
@@ -230,8 +264,10 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
                 Text(_connected ? 'Claude 데스크톱에 연결 설정됨' : 'Claude 데스크톱 연결 필요',
                     style: const TextStyle(fontWeight: FontWeight.w700)),
               ]),
+              const SizedBox(height: 6),
+              _SeenLine(seen: _seen, connected: _connected, onRefresh: _check),
               const SizedBox(height: 8),
-              const Text('1. Claude 데스크톱 앱이 이 PC에 설치되어 있어야 해요 (claude.ai에서 다운로드).\n2. 아래 버튼을 누르면 AI김팀장 업무 게시판을 Claude 데스크톱에 등록해요.\n3. Claude 데스크톱을 완전히 종료했다가 다시 켜세요.\n4. Claude 입력창의 도구(커넥터) 목록에 ai-kim-teamjang이 보이면 성공이에요.',
+              const Text('1. Claude 데스크톱 앱이 이 PC에 설치되어 있어야 해요 (claude.ai에서 다운로드).\n2. 아래 버튼을 누르면 AI김팀장 업무 게시판을 Claude 데스크톱에 등록해요.\n3. Claude 데스크톱을 완전히 종료했다가 다시 켜세요. 창만 닫으면 안 되고, 작업 표시줄 오른쪽 트레이의 Claude 아이콘 → 종료(Quit)까지 해야 해요.\n4. 다시 켠 Claude에 \"김팀장 일감 처리해\"라고 입력해 보세요. 위 상태가 \"접속 확인됨\"으로 바뀌면 성공이에요.',
                   style: TextStyle(fontSize: 13, height: 1.6)),
               const SizedBox(height: 10),
               SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _connect, child: Text(_connected ? '다시 연결하기' : 'Claude 데스크톱에 연결하기'))),
@@ -241,7 +277,7 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
                 tilePadding: EdgeInsets.zero,
                 title: const Text('자동 연결이 안 되면: 직접 붙여넣기', style: TextStyle(fontSize: 13)),
                 children: [
-                  const Text('Claude 데스크톱 → 설정 → 개발자 → 설정 편집에서 아래 내용을 넣으세요. 이미 mcpServers가 있으면 그 안에 ai-kim-teamjang 항목만 추가하세요.',
+                  const Text('Claude 데스크톱 → 설정 → 개발자 → 설정 편집에서 아래 내용을 넣으세요. 이미 mcpServers가 있으면 그 안에 ai-kim-teamjang 항목만 추가하세요. 스토어판 Claude는 설정 편집 버튼이 엉뚱한 파일을 열 수 있어서 자동 연결을 먼저 권해요.',
                       style: TextStyle(fontSize: 12, color: muted)),
                   const SizedBox(height: 6),
                   SelectableText(DesktopSetup.snippet, style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
@@ -266,7 +302,9 @@ class _AddSubscriptionScreenState extends State<AddSubscriptionScreen> {
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: FilledButton(onPressed: _save, child: Text(widget.edit == null ? '팀에 추가하기' : '저장')),
+          child: FilledButton(
+              onPressed: widget.checkOnly ? () => Navigator.pop(context) : _save,
+              child: Text(widget.checkOnly ? '닫기' : (widget.edit == null ? '팀에 추가하기' : '저장'))),
         ),
       ),
     );
@@ -281,56 +319,113 @@ class AddMemberScreen extends StatefulWidget {
   State<AddMemberScreen> createState() => _AddMemberScreenState();
 }
 
+/// 무료 팀원(Gemini 무료 키) 추가.
+/// 1) 버튼으로 구글 공식 키 발급 페이지를 열고
+/// 2) 사용자가 키를 "복사"만 하면 앱이 클립보드에서 알아서 가져와
+/// 3) 쓸 수 있는 모델을 스스로 고르고 면접(연결 테스트)까지 진행한다.
 class _AddMemberScreenState extends State<AddMemberScreen> {
-  late final TextEditingController _key = TextEditingController();
+  static final _keyPattern = RegExp(r'^AIza[0-9A-Za-z_\-]{30,}$');
+  final _key = TextEditingController();
   late final TextEditingController _label;
-  late final TextEditingController _model;
-  late bool _intern;
+  final _model = TextEditingController();
   bool _busy = false;
+  String? _step; // 진행 상황
   String? _error;
+  bool _opened = false;
+  Timer? _clip;
+  String _lastTried = '';
 
   ProviderInfo get info => providerInfo[widget.provider]!;
+  bool get editing => widget.edit != null;
 
   @override
   void initState() {
     super.initState();
     final e = widget.edit;
-    final sameCount = Store.i.members.where((m) => m.provider == widget.provider).length;
-    _label = TextEditingController(text: e?.label ?? (sameCount == 0 ? info.name : '${info.name}-${sameCount + 1}'));
-    _model = TextEditingController(text: e?.model ?? info.defaultModel);
-    _intern = true;
+    _label = TextEditingController(
+        text: e?.label ?? suggestMemberName(widget.provider, Store.i.members.map((m) => m.label)));
+    _model.text = e?.model ?? '';
+    // 복사한 키를 자동으로 알아챈다
+    _clip = Timer.periodic(const Duration(milliseconds: 1200), (_) => _watchClipboard());
   }
 
-  Future<void> _paste() async {
+  @override
+  void dispose() {
+    _clip?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _watchClipboard() async {
+    if (_busy || !mounted) return;
+    try {
+      final d = await Clipboard.getData(Clipboard.kTextPlain);
+      final t = d?.text?.trim() ?? '';
+      if (t.isEmpty || t == _lastTried || !_keyPattern.hasMatch(t)) return;
+      _lastTried = t;
+      _key.text = t;
+      await Clipboard.setData(const ClipboardData(text: '')); // 키를 클립보드에 남기지 않는다
+      if (!mounted) return;
+      toast(context, '복사한 키를 찾았어요. 바로 면접을 볼게요');
+      await _save();
+    } catch (_) {}
+  }
+
+  Future<void> _openKeyPage() async {
+    final ok = await launchUrl(Uri.parse(info.keyUrl), mode: LaunchMode.externalApplication);
+    if (!mounted) return;
+    setState(() => _opened = true);
+    if (!ok) toast(context, '브라우저를 열지 못했어요. 주소를 복사해서 열어 주세요');
+  }
+
+  Future<void> _pasteManually() async {
     final d = await Clipboard.getData(Clipboard.kTextPlain);
     final t = d?.text?.trim() ?? '';
-    if (t.isEmpty) return;
+    if (t.isEmpty) {
+      if (mounted) toast(context, '클립보드가 비어 있어요');
+      return;
+    }
     _key.text = t;
-    await Clipboard.setData(const ClipboardData(text: '')); // 붙여넣은 뒤 클립보드 비우기
-    if (mounted) toast(context, '붙여넣고 클립보드를 비웠어요');
+    await Clipboard.setData(const ClipboardData(text: ''));
+    if (mounted) setState(() {});
   }
 
   Future<void> _save() async {
     final key = _key.text.trim();
-    if (widget.edit == null && key.isEmpty) {
-      setState(() => _error = '키를 붙여넣어 주세요');
+    if (!editing && key.isEmpty) {
+      setState(() => _error = '아직 키가 없어요. 위 버튼으로 키를 받아 "복사"를 눌러 주세요.');
       return;
     }
     setState(() {
       _busy = true;
       _error = null;
+      _step = '키 확인하고 일할 모델 고르는 중…';
     });
-    final m = widget.edit ??
-        Member(id: newId(), provider: widget.provider, label: '', model: '');
-    m.label = _label.text.trim().isEmpty ? info.name : _label.text.trim();
-    m.model = _model.text.trim().isEmpty ? info.defaultModel : _model.text.trim();
-    m.intern = _intern;
+    final m = widget.edit ?? Member(id: newId(), provider: widget.provider, label: '', model: '');
+    final isNew = !editing;
+    final others = Store.i.members.where((x) => x.id != m.id).map((x) => x.label).toSet();
+    var label = _label.text.trim();
+    if (label.isEmpty) label = suggestMemberName(widget.provider, others);
+    if (others.contains(label)) label = suggestMemberName(widget.provider, others);
+    m.label = label;
+    m.intern = true;
     m.channel = Channel.api;
-    final isNew = widget.edit == null;
-    if (isNew) {
-      Store.i.members.add(m);
+    try {
+      final useKey = key.isNotEmpty ? key : (await Store.i.keyOf(m.id) ?? '');
+      final chosen = _model.text.trim();
+      m.model = chosen.isNotEmpty
+          ? chosen
+          : (widget.provider == Provider.gemini ? await Llm.geminiPickModel(useKey) : info.defaultModel);
+    } on LlmError catch (e) {
+      setState(() {
+        _busy = false;
+        _step = null;
+        _error = '면접 실패: ${e.message}';
+      });
+      return;
     }
+    if (isNew) Store.i.members.add(m);
     if (key.isNotEmpty) await Store.i.setKey(m.id, key);
+    if (mounted) setState(() => _step = '${m.label} 면접 중… (${m.model})');
     final err = await Llm.interview(m);
     if (!mounted) return;
     if (err != null) {
@@ -340,6 +435,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
       }
       setState(() {
         _busy = false;
+        _step = null;
         _error = '면접 실패: $err';
       });
       return;
@@ -350,11 +446,16 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
     Navigator.pop(context);
   }
 
+  Widget _stepTitle(String n, String t) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Text('$n $t', style: const TextStyle(fontWeight: FontWeight.w700)),
+      );
+
   @override
   Widget build(BuildContext context) {
-    final editing = widget.edit != null;
+    final hasKey = _key.text.trim().isNotEmpty;
     return Scaffold(
-      appBar: AppBar(title: TwoLineTitle(editing ? '${widget.edit!.label} 정보' : '${info.name} 무료 팀원 추가', '무료 API 키 연결')),
+      appBar: AppBar(title: TwoLineTitle(editing ? '${widget.edit!.label} 정보' : '${info.name} 무료 팀원 초대', '구글 무료 키 · 결제 정보 없음')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         CardBox(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -368,36 +469,96 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                 ]),
               ),
             ]),
-            const SizedBox(height: 14),
-            const Text('① 이력서 받으러 가기', style: TextStyle(fontWeight: FontWeight.w500)),
-            const SizedBox(height: 4),
-            SelectableText('아래 주소에서 키를 발급받아 복사해 오세요.\n${info.keyUrl}',
-                style: const TextStyle(fontSize: 12, color: muted, height: 1.5)),
-            const SizedBox(height: 14),
-            Text(editing ? '② 키 바꾸기 (비워두면 그대로)' : '② 받은 이력서 붙여넣기 (API 키)',
-                style: const TextStyle(fontWeight: FontWeight.w500)),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _key,
-              obscureText: true,
-              decoration: InputDecoration(
-                hintText: '키 붙여넣기',
-                suffixIcon: IconButton(tooltip: '붙여넣기', icon: const Icon(Icons.content_paste), onPressed: _paste),
+            const SizedBox(height: 16),
+            _stepTitle('①', editing ? '새 키가 필요하면 구글에서 받기' : '구글에서 무료 키 받기'),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _openKeyPage,
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('구글 공식 페이지 열기'),
               ),
             ),
-            const SizedBox(height: 14),
-            const Text('③ 이름과 모델', style: TextStyle(fontWeight: FontWeight.w500)),
-            const SizedBox(height: 6),
-            TextField(controller: _label, decoration: const InputDecoration(labelText: '팀원 이름 (예: Claude-회사)')),
             const SizedBox(height: 8),
-            TextField(controller: _model, decoration: const InputDecoration(labelText: '모델 이름')),
-            const SizedBox(height: 4),
-            const Text('모델 이름은 각 회사 문서에서 최신 이름으로 바꿀 수 있어요', style: TextStyle(fontSize: 11, color: muted)),
-            const SizedBox(height: 10),
-            const NoteBox('무료 키는 입력 내용이 모델 개선에 쓰일 수 있어요. 민감한 업무는 구독 팀원에게 맡기세요.', warn: true),
+            const Text(
+              '구글이 운영하는 공식 주소(aistudio.google.com)가 브라우저에서 열려요.\n'
+              '  1) 구글 계정으로 로그인\n'
+              '  2) "API 키 만들기(Create API key)" 누르기\n'
+              '  3) 만들어진 키 옆의 복사 버튼 누르기',
+              style: TextStyle(fontSize: 12.5, color: muted, height: 1.6),
+            ),
+            const SizedBox(height: 6),
+            const NoteBox('결제 정보(카드)는 넣지 마세요. 넣으면 무료가 아니라 유료로 바뀌어요.', warn: true),
+            const SizedBox(height: 16),
+            _stepTitle('②', '복사하고 이 창으로 돌아오기'),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: const Color(0xFFF1F4F9), borderRadius: BorderRadius.circular(10)),
+              child: Row(children: [
+                if (!hasKey && !_busy)
+                  const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                else
+                  Icon(hasKey ? Icons.check_circle : Icons.key, size: 18, color: hasKey ? green : muted),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    hasKey
+                        ? '키를 받았어요 (${_key.text.trim().substring(0, 6)}…)'
+                        : (_opened ? '키를 복사하면 자동으로 가져올게요…' : '키를 복사하면 자동으로 가져와요. 따로 붙여넣지 않아도 돼요.'),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ]),
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('자동으로 안 되면: 직접 붙여넣기', style: TextStyle(fontSize: 13)),
+              children: [
+                TextField(
+                  controller: _key,
+                  obscureText: true,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'AIza로 시작하는 키',
+                    suffixIcon: IconButton(tooltip: '붙여넣기', icon: const Icon(Icons.content_paste), onPressed: _pasteManually),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
+            const SizedBox(height: 8),
+            _stepTitle('③', '별명 정하기'),
+            TextField(
+              controller: _label,
+              decoration: InputDecoration(
+                labelText: '팀원 별명',
+                suffixIcon: IconButton(
+                  tooltip: '다른 별명 뽑기',
+                  icon: const Icon(Icons.casino_outlined),
+                  onPressed: () => setState(() => _label.text = suggestMemberName(
+                      widget.provider, Store.i.members.map((m) => m.label),
+                      notThis: _label.text)),
+                ),
+              ),
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('고급: 모델 직접 고르기', style: TextStyle(fontSize: 13, color: muted)),
+              children: [
+                TextField(
+                  controller: _model,
+                  decoration: const InputDecoration(labelText: '모델 이름', hintText: '비워 두면 쓸 수 있는 가장 좋은 무료 모델을 자동으로 골라요'),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const NoteBox('무료 키는 입력 내용이 구글의 모델 개선에 쓰일 수 있어요. 민감한 업무는 구독 팀원에게 맡기세요.'),
           ]),
         ),
         const SizedBox(height: 12),
+        if (_step != null) NoteBox(_step!, icon: Icons.hourglass_top),
         if (_error != null) NoteBox(_error!, icon: Icons.error_outline, warn: true),
       ]),
       bottomNavigationBar: SafeArea(
@@ -415,5 +576,33 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
         ),
       ),
     );
+  }
+}
+
+
+/// Claude 데스크톱이 게시판에 실제로 접속했는지 보여준다.
+class _SeenLine extends StatelessWidget {
+  final DateTime? seen;
+  final bool connected;
+  final VoidCallback onRefresh;
+  const _SeenLine({required this.seen, required this.connected, required this.onRefresh});
+  @override
+  Widget build(BuildContext context) {
+    String text;
+    Color c;
+    if (seen != null) {
+      text = '접속 확인됨 · Claude 데스크톱이 ${agoText(seen!)} 게시판에 들렀어요';
+      c = green;
+    } else if (connected) {
+      text = '아직 접속 기록이 없어요 · Claude 데스크톱을 완전히 종료했다가 다시 켜 주세요';
+      c = const Color(0xFFB4541A);
+    } else {
+      text = '아직 연결 전이에요';
+      c = muted;
+    }
+    return Row(children: [
+      Expanded(child: Text(text, style: TextStyle(fontSize: 12.5, color: c, fontWeight: FontWeight.w600))),
+      TextButton(onPressed: onRefresh, child: const Text('다시 확인')),
+    ]);
   }
 }

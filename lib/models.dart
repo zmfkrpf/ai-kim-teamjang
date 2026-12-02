@@ -30,7 +30,7 @@ const providerInfo = <Provider, ProviderInfo>{
   Provider.openai: ProviderInfo('ChatGPT', 'G', Color(0xFF0F7B5F), 'gpt-5.1',
       '아이디어 · 구조화', 'https://platform.openai.com/api-keys', false),
   Provider.gemini: ProviderInfo('Gemini', 'G', Color(0xFF2F6FDB),
-      'gemini-2.5-flash', '긴 문서 · 자료 정리', 'https://aistudio.google.com/apikey', true),
+      'gemini-4-hydrogen', '긴 문서 · 자료 정리', 'https://aistudio.google.com/apikey', true),
   Provider.grok: ProviderInfo('Grok', 'X', Color(0xFF1B1F27), 'grok-4',
       '실시간 SNS 여론', 'https://console.x.ai', false),
   Provider.perplexity: ProviderInfo('Perplexity', 'P', Color(0xFF1F6F78),
@@ -337,3 +337,27 @@ class Project {
 }
 
 String newId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+
+
+// ───────────── 팀원 별명 ─────────────
+const nicknamePool = [
+  '꼼꼼이', '번개', '박사', '열정이', '냉철이', '수다쟁이', '분석왕', '아이디어뱅크',
+  '팩트체커', '돌다리', '신중파', '추진력', '막내', '만능이', '요약왕', '깐깐이',
+  '해결사', '모범생', '팔방미인', '야근왕', '칼퇴', '정리왕', '참모', '전략가',
+];
+
+/// 아직 안 쓴 별명을 골라 "회사 별명" 형태 이름을 만든다. 예: "Claude 꼼꼼이"
+String suggestMemberName(Provider p, Iterable<String> usedNames, {String? notThis}) {
+  final name = providerInfo[p]!.name;
+  final used = usedNames.toSet();
+  final pool = [...nicknamePool]..shuffle();
+  for (final n in pool) {
+    final c = '$name $n';
+    if (!used.contains(c) && c != notThis) return c;
+  }
+  var i = 2;
+  while (used.contains('$name $i')) {
+    i++;
+  }
+  return '$name $i';
+}

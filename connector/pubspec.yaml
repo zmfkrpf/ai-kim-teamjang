@@ -1,7 +1,7 @@
 name: ai_kim_board
 description: AI김팀장 업무 게시판 커넥터 (Claude 데스크톱용 로컬 MCP 서버). 외부 패키지 없음.
 publish_to: 'none'
-version: 0.2.0
+version: 0.2.1
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

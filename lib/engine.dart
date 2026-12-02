@@ -87,8 +87,10 @@ class MeetingEngine {
             ],
             maxTokens: 900);
         mt.messages.add(Msg(role: 'ai', memberId: id, text: r.text, tokens: r.tokens));
+      } on TaskSkipped {
+        mt.messages.add(Msg(role: 'system', memberId: id, text: '${m.label}은(는) 이번 차례를 건너뛰었어요'));
       } catch (e) {
-        mt.messages.add(Msg(role: 'system', memberId: id, text: '${m.label}: $e'));
+        mt.messages.add(Msg(role: 'system', memberId: id, text: '${m.label}: ${'$e'.replaceFirst('Exception: ', '')}'));
       }
       await Store.i.save();
       onUpdate();

@@ -59,14 +59,37 @@ class BoardCore {
   final Directory dir;
   BoardCore(this.dir);
 
-  /// 윈도우: %APPDATA%\AIKimTeamjang\board
+  /// 윈도우: %USERPROFILE%\AIKimTeamjang\board
+  /// (AppData가 아닌 곳에 둔다. 스토어판 Claude 데스크톱은 AppData를 가상화해서
+  ///  커넥터가 쓴 파일이 앱에 안 보일 수 있다.)
   static Directory defaultDir({String? fallbackBase}) {
-    final appData = Platform.environment['APPDATA'];
-    if (Platform.isWindows && appData != null && appData.isNotEmpty) {
-      return Directory('$appData${Platform.pathSeparator}AIKimTeamjang${Platform.pathSeparator}board');
+    final home = Platform.environment['USERPROFILE'];
+    if (Platform.isWindows && home != null && home.isNotEmpty) {
+      return Directory('$home${Platform.pathSeparator}AIKimTeamjang${Platform.pathSeparator}board');
     }
     final base = fallbackBase ?? Directory.systemTemp.path;
     return Directory('$base${Platform.pathSeparator}board');
+  }
+
+  File get _heartbeat => File('${dir.path}${Platform.pathSeparator}_connector_seen.txt');
+
+  /// 커넥터가 Claude 데스크톱에 의해 실행될 때마다 남기는 흔적
+  Future<void> touchHeartbeat(String what) async {
+    try {
+      await ensure();
+      await _heartbeat.writeAsString('${DateTime.now().toIso8601String()} $what', flush: true);
+    } catch (_) {}
+  }
+
+  /// 커넥터가 마지막으로 Claude 데스크톱과 대화한 시각 (없으면 null)
+  Future<DateTime?> lastSeen() async {
+    try {
+      if (!await _heartbeat.exists()) return null;
+      final t = (await _heartbeat.readAsString()).split(' ').first;
+      return DateTime.tryParse(t);
+    } catch (_) {
+      return null;
+    }
   }
 
   File _file(String id) => File('${dir.path}${Platform.pathSeparator}$id.json');

@@ -4,6 +4,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'board.dart';
 import 'board_core.dart';
+import 'desktop_setup.dart';
+import 'ui_team.dart';
 import 'models.dart';
 import 'store.dart';
 import 'ui_common.dart';
@@ -61,6 +63,7 @@ class _BoardCard extends StatelessWidget {
         Text(t.title, style: const TextStyle(fontSize: 13)),
         const SizedBox(height: 8),
         if (!taken) ...[
+          const _ConnectorHealth(),
           const Text('Claude 데스크톱 앱에서 아래처럼 입력해 주세요.', style: TextStyle(fontSize: 12, color: muted)),
           const SizedBox(height: 6),
           Row(children: [
@@ -86,15 +89,65 @@ class _BoardCard extends StatelessWidget {
             SizedBox(width: 8),
             Text('결과를 제출하면 자동으로 다음으로 넘어가요', style: TextStyle(fontSize: 12, color: muted)),
           ]),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
+        Wrap(alignment: WrapAlignment.end, spacing: 4, children: [
+          TextButton(
+            onPressed: () => Board.i.cancel(t.id),
+            child: const Text('이번엔 건너뛰기', style: TextStyle(color: muted)),
+          ),
+          TextButton(
             onPressed: () => showModalBottomSheet(
                 context: context, isScrollControlled: true, backgroundColor: ground, builder: (_) => _RelaySheet(t)),
             child: const Text('직접 붙여넣기로 처리'),
           ),
-        ),
+        ]),
       ]),
+    );
+  }
+}
+
+/// Claude 데스크톱이 게시판에 접속한 적이 없으면 경고한다.
+class _ConnectorHealth extends StatefulWidget {
+  const _ConnectorHealth();
+  @override
+  State<_ConnectorHealth> createState() => _ConnectorHealthState();
+}
+
+class _ConnectorHealthState extends State<_ConnectorHealth> {
+  DateTime? _seen;
+  bool _loaded = false;
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final s = await DesktopSetup.lastSeen();
+    if (mounted) {
+      setState(() {
+        _seen = s;
+        _loaded = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded || _seen != null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: NoteBox(
+        'Claude 데스크톱이 아직 게시판에 한 번도 접속하지 않았어요. 연결 점검이 먼저 필요해요.',
+        warn: true,
+        trailing: TextButton(
+          onPressed: () async {
+            await Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const AddSubscriptionScreen(provider: Provider.claude, checkOnly: true)));
+            _load();
+          },
+          child: const Text('연결 점검'),
+        ),
+      ),
     );
   }
 }

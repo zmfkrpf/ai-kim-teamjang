@@ -7,7 +7,7 @@ import 'dart:io';
 
 import 'package:ai_kim_board/board_core.dart'; // 빌드 때 lib/board_core.dart를 복사해 씀
 
-final board = BoardCore(BoardCore.defaultDir());
+late final BoardCore board;
 
 void send(Map<String, dynamic> msg) {
   stdout.add(utf8.encode('${jsonEncode(msg)}\n'));
@@ -117,13 +117,14 @@ Future<void> handle(Map<String, dynamic> msg) async {
   try {
     switch (method) {
       case 'initialize':
+        await board.touchHeartbeat('initialize');
         send({
           'jsonrpc': '2.0',
           'id': id,
           'result': {
             'protocolVersion': params['protocolVersion'] ?? '2025-06-18',
             'capabilities': {'tools': {}},
-            'serverInfo': {'name': 'ai-kim-teamjang', 'version': '0.2.0'},
+            'serverInfo': {'name': 'ai-kim-teamjang', 'version': '0.2.1'},
             'instructions': instructions,
           }
         });
@@ -132,6 +133,7 @@ Future<void> handle(Map<String, dynamic> msg) async {
         send({'jsonrpc': '2.0', 'id': id, 'result': {'tools': tools}});
         break;
       case 'tools/call':
+        await board.touchHeartbeat('${params['name']}');
         final r = await callTool('${params['name']}', Map<String, dynamic>.from(params['arguments'] ?? {}));
         send({'jsonrpc': '2.0', 'id': id, 'result': r});
         break;
@@ -159,7 +161,11 @@ Future<void> handle(Map<String, dynamic> msg) async {
   }
 }
 
-Future<void> main() async {
+Future<void> main(List<String> argv) async {
+  // --board <폴더> 로 게시판 위치를 받는다 (없으면 기본 위치)
+  final i = argv.indexOf('--board');
+  board = BoardCore(i >= 0 && i + 1 < argv.length ? Directory(argv[i + 1]) : BoardCore.defaultDir());
+  await board.touchHeartbeat('start');
   log('board: ${board.dir.path}');
   await stdin.transform(utf8.decoder).transform(const LineSplitter()).asyncMap((line) async {
     if (line.trim().isEmpty) return;

@@ -1,7 +1,7 @@
 name: ai_kim_teamjang
 description: AI김팀장 - 여러 AI를 팀으로 부리는 앱 (MVP)
 publish_to: 'none'
-version: 0.2.0+2
+version: 0.2.1+3
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

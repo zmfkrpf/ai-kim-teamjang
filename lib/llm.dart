@@ -59,21 +59,75 @@ class Llm {
     throw LlmError('지원하지 않는 AI예요');
   }
 
+  /// AI 회사가 보낸 오류 사유 (있으면)
+  static String _reason(String body) {
+    try {
+      final j = jsonDecode(body);
+      final m = j['error']?['message'] ?? j['message'];
+      if (m != null) {
+        final s = '$m'.replaceAll('\n', ' ');
+        return s.length > 200 ? '${s.substring(0, 200)}…' : s;
+      }
+    } catch (_) {}
+    return body.length > 160 ? body.substring(0, 160) : body;
+  }
+
   static String _friendly(int code, String body) {
+    final why = _reason(body);
+    final lower = why.toLowerCase();
+    if (lower.contains('api key not valid') || lower.contains('api_key_invalid') || lower.contains('invalid api key')) {
+      return '키가 올바르지 않아요. 키를 처음부터 끝까지 다시 복사해 주세요.';
+    }
     switch (code) {
       case 400:
-        return '요청 형식 오류 (모델 이름을 확인해 주세요)';
+        return '요청을 받아주지 않았어요 ($why)';
       case 401:
       case 403:
-        return '키가 맞지 않거나 권한이 없어요';
+        return '키가 맞지 않거나 권한이 없어요 ($why)';
       case 404:
-        return '모델을 찾을 수 없어요 (모델 이름 확인)';
+        return '모델을 찾을 수 없어요 ($why)';
       case 429:
-        return '한도 초과 · 잠시 후 다시 시도해 주세요';
+        return '무료 한도를 다 썼어요. 잠시 후(또는 내일) 다시 시도해 주세요.';
       default:
-        final short = body.length > 160 ? body.substring(0, 160) : body;
-        return '오류 $code: $short';
+        return '오류 $code: $why';
     }
+  }
+
+  /// Gemini 키로 쓸 수 있는 모델 중 가장 좋은 무료 모델을 고른다.
+  /// 성공하면 모델 이름, 실패하면 LlmError.
+  static const geminiPreferred = [
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+  ];
+
+  static Future<String> geminiPickModel(String key) async {
+    final http.Response res;
+    try {
+      res = await http.get(
+          Uri.parse('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000'),
+          headers: {'x-goog-api-key': key}).timeout(const Duration(seconds: 30));
+    } catch (e) {
+      throw LlmError('인터넷 연결을 확인해 주세요 ($e)');
+    }
+    final body = utf8.decode(res.bodyBytes);
+    if (res.statusCode != 200) throw LlmError(_friendly(res.statusCode, body));
+    final names = <String>[];
+    for (final m in ((jsonDecode(body)['models'] ?? []) as List)) {
+      final methods = ((m['supportedGenerationMethods'] ?? []) as List).map((e) => '$e');
+      if (!methods.contains('generateContent')) continue;
+      names.add('${m['name']}'.replaceFirst('models/', ''));
+    }
+    for (final p in geminiPreferred) {
+      if (names.contains(p)) return p;
+    }
+    final flash = names.where((n) => n.contains('flash') && !n.contains('image') && !n.contains('tts') && !n.contains('live'));
+    if (flash.isNotEmpty) return flash.first;
+    if (names.isNotEmpty) return names.first;
+    throw LlmError('이 키로 쓸 수 있는 모델이 없어요');
   }
 
   static List<ChatTurn> _merged(List<ChatTurn> turns) {
@@ -146,7 +200,8 @@ class Llm {
                         ]
                       })
                   .toList(),
-              'generationConfig': {'maxOutputTokens': maxTokens},
+              // 최신 Gemini는 답하기 전에 생각하는 데도 토큰을 써서, 그만큼 여유를 더 준다
+              'generationConfig': {'maxOutputTokens': maxTokens + 4000},
             }))
         .timeout(_timeout);
     final body = utf8.decode(res.bodyBytes);
@@ -194,7 +249,7 @@ class Llm {
       final r = await ask(m,
           system: '한 문장으로만 답한다.',
           turns: const [ChatTurn('user', '자기소개를 한국어 한 문장으로 해 주세요.')],
-          maxTokens: 200);
+          maxTokens: 300);
       return r.text.isEmpty ? '빈 답변이 왔어요' : null;
     } catch (e) {
       return e.toString();

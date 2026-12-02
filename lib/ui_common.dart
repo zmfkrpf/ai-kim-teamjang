@@ -114,7 +114,8 @@ class NoteBox extends StatelessWidget {
   final String text;
   final IconData icon;
   final bool warn;
-  const NoteBox(this.text, {this.icon = Icons.info_outline, this.warn = false, super.key});
+  final Widget? trailing;
+  const NoteBox(this.text, {this.icon = Icons.info_outline, this.warn = false, this.trailing, super.key});
   @override
   Widget build(BuildContext context) => Container(
         width: double.infinity,
@@ -127,6 +128,7 @@ class NoteBox extends StatelessWidget {
           Expanded(
               child: Text(text,
                   style: TextStyle(fontSize: 12, height: 1.5, color: warn ? const Color(0xFF5C3A00) : navy))),
+          if (trailing != null) trailing!,
         ]),
       );
 }
@@ -184,4 +186,13 @@ class TextViewer extends StatelessWidget {
         body: SingleChildScrollView(
             padding: const EdgeInsets.all(16), child: SelectableText(text, style: const TextStyle(fontSize: 15, height: 1.6))),
       );
+}
+
+
+String agoText(DateTime t) {
+  final d = DateTime.now().difference(t);
+  if (d.inMinutes < 1) return '방금';
+  if (d.inHours < 1) return '${d.inMinutes}분 전';
+  if (d.inDays < 1) return '${d.inHours}시간 전';
+  return '${d.inDays}일 전';
 }
