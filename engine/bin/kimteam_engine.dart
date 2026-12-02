@@ -21,6 +21,10 @@ Future<void> main(List<String> args) async {
       await setGeminiKey(paths);
     case 'status':
       await status(paths);
+    case 'list':
+      await listMeetings(paths);
+    case 'watch':
+      await watch(paths, args.length > 1 ? args[1] : 'latest');
     case 'self-test':
       // DPAPI 암호화 왕복 확인 (CI용, 실제 키는 건드리지 않음)
       final v = Vault(paths)..write('selftest', '김팀장-확인');
@@ -29,7 +33,7 @@ Future<void> main(List<String> args) async {
       stdout.writeln(ok ? 'SELFTEST OK' : 'SELFTEST FAIL');
       if (!ok) exitCode = 1;
     default:
-      stdout.writeln('사용법: kimteam.exe [serve | set-gemini-key | status]');
+      stdout.writeln('사용법: kimteam.exe [set-gemini-key | status | list | watch [회의ID]]');
       exitCode = 2;
   }
 }
@@ -58,7 +62,7 @@ Future<void> serve(KimPaths paths) async {
   Adapter? adapterFor(String kind, String memberId) {
     if (kind == 'gemini') {
       if (!vault.has('gemini_key')) return null;
-      return geminiByMember.putIfAbsent(memberId, () => GeminiAdapter(key: () => vault.read('gemini_key')!));
+      return geminiByMember.putIfAbsent(memberId, () => _Delayed(GeminiAdapter(key: () => vault.read('gemini_key')!), paths));
     }
     return null;
   }
@@ -136,4 +140,108 @@ Future<void> status(KimPaths paths) async {
   final c = await EngineClient.connect(paths, clientId: 'status');
   stdout.writeln('엔진: ${c == null ? '꺼져 있음' : '실행 중 (포트 ${c.port})'}');
   c?.close();
+}
+
+/// 실기 시험용 지연: 데이터 폴더에 test-delay.txt(초)가 있으면 그만큼 늦게 답한다.
+class _Delayed implements Adapter {
+  final Adapter inner;
+  final KimPaths paths;
+  _Delayed(this.inner, this.paths);
+  @override
+  Future<TurnResult> perform(TurnTask task) async {
+    final f = File('${paths.root.path}${Platform.pathSeparator}test-delay.txt');
+    if (f.existsSync()) {
+      final sec = int.tryParse(f.readAsStringSync().trim()) ?? 0;
+      if (sec > 0) await Future<void>.delayed(Duration(seconds: sec.clamp(0, 600)));
+    }
+    return inner.perform(task);
+  }
+}
+
+Future<EngineClient?> _ensureEngine(KimPaths paths, String clientId) async {
+  var c = await EngineClient.connect(paths, clientId: clientId);
+  if (c != null) return c;
+  final dir = File(Platform.resolvedExecutable).parent.path;
+  final exe = '$dir${Platform.pathSeparator}kimteam-engine${Platform.isWindows ? '.exe' : ''}';
+  if (!File(exe).existsSync()) return null;
+  if (Platform.isWindows) {
+    await Process.start('explorer.exe', [exe], mode: ProcessStartMode.detached);
+  } else {
+    await Process.start(exe, const [], mode: ProcessStartMode.detached);
+  }
+  for (var i = 0; i < 40 && c == null; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    c = await EngineClient.connect(paths, clientId: clientId);
+  }
+  return c;
+}
+
+Future<void> listMeetings(KimPaths paths) async {
+  final c = await _ensureEngine(paths, 'cli-$pid');
+  if (c == null) {
+    stdout.writeln('엔진을 시작하지 못했어요.');
+    exitCode = 1;
+    return;
+  }
+  final list = await c.get('/meetings') as List;
+  if (list.isEmpty) stdout.writeln('회의가 없어요.');
+  for (final m in list) {
+    stdout.writeln('${m['id']}  [${m['status']}]  ${m['agenda']}');
+  }
+  c.close();
+}
+
+/// 독립 화면 대용: 회의록을 실시간으로 보여주고, 입력한 줄은 팀장님 지시로 보낸다.
+/// 실행 중에는 엔진에 '연결된 화면'으로 잡혀 Claude를 닫아도 엔진이 유지된다.
+Future<void> watch(KimPaths paths, String which) async {
+  final clientId = 'watch-$pid';
+  final c = await _ensureEngine(paths, clientId);
+  if (c == null) {
+    stdout.writeln('엔진을 시작하지 못했어요.');
+    exitCode = 1;
+    return;
+  }
+  var id = which;
+  if (id == 'latest') {
+    final list = await c.get('/meetings') as List;
+    if (list.isEmpty) {
+      stdout.writeln('아직 회의가 없어요. Claude에서 회의를 시작한 뒤 다시 실행하세요.');
+      return;
+    }
+    id = list.first['id'];
+  }
+  stdout.writeln('회의 $id 를 보고 있어요. 지시를 입력하고 Enter를 누르면 다음 발언 전에 반영돼요. (끝내기: Ctrl+C)');
+  var shown = 0;
+  var lastStatus = '';
+  Future<void> refresh() async {
+    final v = await c.get('/meetings/$id');
+    final entries = v['entries'] as List;
+    for (final e in entries.skip(shown)) {
+      final who = switch (e['kind']) {
+        'agenda' => '안건',
+        'interjection' => '팀장님',
+        'notice' => '알림',
+        'draftConclusion' => '${e['memberName']} (결론 초안)',
+        'conclusion' => '${e['memberName']} (결론)',
+        _ => '${e['memberName']}',
+      };
+      stdout.writeln('\n[${e['round']}라운드] $who\n${e['text']}');
+    }
+    shown = entries.length;
+    final st = '${v['status']}';
+    if (st != lastStatus) {
+      final cur = v['current'];
+      stdout.writeln('── 상태: $st${cur == null ? '' : ' · 현재 ${cur['memberId']}'}${v['next'] == null ? '' : ' · 다음 ${v['next']}'}');
+      lastStatus = st;
+    }
+  }
+
+  await refresh();
+  Timer.periodic(const Duration(seconds: 2), (_) => refresh().catchError((Object e) => stdout.writeln('엔진 연결 끊김: $e')));
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    final t = line.trim();
+    if (t.isEmpty) continue;
+    await c.post('/meetings/$id/interject', {'text': t});
+    stdout.writeln('→ 지시 접수: 다음 발언 전에 반영돼요.');
+  }
 }

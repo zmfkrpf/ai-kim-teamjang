@@ -21,6 +21,8 @@ if ($engines.Count -ne 1) { throw "expected exactly one engine, got $($engines.C
 
 $status = & "$Out/kimteam.exe" status
 Write-Output $status
+$list = & "$Out/kimteam.exe" list
+Write-Output $list
 
 $req = @(
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}',
