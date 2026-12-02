@@ -85,12 +85,16 @@ class GeminiAdapter implements Adapter {
 
   @override
   Future<TurnResult> perform(TurnTask task) async {
+    const late = Failed('마감 시각이 지나 Gemini에 새 요청을 보내지 않았어요');
+    if (task.expired) return late;
     try {
       model ??= await pickModel();
     } catch (e) {
       return Failed('Gemini 연결 확인 실패: $e');
     }
     for (var attempt = 0; attempt < 2; attempt++) {
+      // 생성 요청 직전에 마감·취소를 확인한다 (마감 뒤 새 생성 요청 0건)
+      if (task.expired) return late;
       final (code, j) = await _send('POST', '/models/$model:generateContent', {
         'contents': [
           {
@@ -110,7 +114,9 @@ class GeminiAdapter implements Adapter {
       if (code == 429) {
         final c = classify429(j);
         if (!c.exhausted && attempt == 0) {
-          await Future<void>.delayed(c.retry!); // 잠깐의 속도 제한: 한 번만 기다렸다 다시
+          // 잠깐의 속도 제한: 마감 안에 다시 보낼 수 있을 때만 한 번 기다렸다 재시도
+          if (!task.fitsBeforeDeadline(c.retry!)) return Failed('Gemini 속도 제한 (${reason(j)}) · 마감 안에 재시도할 수 없어요');
+          await Future<void>.delayed(c.retry!);
           continue;
         }
         // 공급자가 리셋 시각을 정확히 주지 않으므로 추측하지 않는다

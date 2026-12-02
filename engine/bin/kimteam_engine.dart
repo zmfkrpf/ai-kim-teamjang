@@ -60,6 +60,8 @@ Future<void> serve(KimPaths paths) async {
   final geminiByMember = <String, Adapter>{};
 
   Adapter? adapterFor(String kind, String memberId) {
+    // CI 점검 전용: 실제 공급자 없이 성공 경로를 확인한다
+    if (kind == 'gemini' && Platform.environment['KIMTEAM_FAKE_GEMINI'] == '1') return _FakeGemini();
     if (kind == 'gemini') {
       if (!vault.has('gemini_key')) return null;
       return geminiByMember.putIfAbsent(memberId, () => _Delayed(GeminiAdapter(key: () => vault.read('gemini_key')!), paths));
@@ -124,19 +126,35 @@ Future<void> setGeminiKey(KimPaths paths) async {
     return;
   }
   stdout.writeln('키를 확인하는 중…');
+  String model;
   try {
-    final model = await GeminiAdapter(key: () => key!).pickModel();
-    Vault(paths).write('gemini_key', key);
-    stdout.writeln('등록했어요. 사용할 모델: $model');
+    model = await GeminiAdapter(key: () => key!).pickModel();
   } catch (e) {
     stdout.writeln('키 확인 실패: $e');
     exitCode = 1;
+    return;
   }
+  // 키만으로는 무료 등급인지 알 수 없어서 사용자가 직접 확인해야 등록한다
+  stdout.writeln();
+  stdout.writeln('키는 정상이에요. 마지막으로 무료 등급인지 확인해 주세요.');
+  stdout.writeln('  1) https://aistudio.google.com 에서 이 키의 프로젝트를 열고');
+  stdout.writeln('  2) 요금 등급이 "Free"이고 결제 계정(Billing)이 연결되어 있지 않은지 확인하세요.');
+  stdout.writeln('  결제가 연결된 키는 사용량만큼 요금이 나올 수 있어 김팀장에 등록하지 않아요.');
+  stdout.write('무료 등급이고 결제가 연결되지 않은 키가 맞나요? (y/N): ');
+  final yes = (stdin.readLineSync() ?? '').trim().toLowerCase();
+  if (yes != 'y' && yes != 'yes' && yes != '네' && yes != 'ㅇ') {
+    stdout.writeln('등록하지 않았어요. 결제가 연결되지 않은 무료 프로젝트의 키로 다시 시도해 주세요.');
+    exitCode = 1;
+    return;
+  }
+  Vault(paths).write('gemini_key', key);
+  Vault(paths).write('gemini_free_confirmed', DateTime.now().toIso8601String());
+  stdout.writeln('등록했어요. 사용할 모델: $model (무료 등급은 사용자 확인 기준)');
 }
 
 Future<void> status(KimPaths paths) async {
   stdout.writeln('데이터 폴더: ${paths.root.path}');
-  stdout.writeln('Gemini 키: ${Vault(paths).has('gemini_key') ? '등록됨' : '없음'}');
+  stdout.writeln('Gemini 키: ${Vault(paths).has('gemini_key') ? '등록됨 (무료 등급 사용자 확인 ${Vault(paths).read('gemini_free_confirmed') ?? '-'})' : '없음'}');
   final c = await EngineClient.connect(paths, clientId: 'status');
   stdout.writeln('엔진: ${c == null ? '꺼져 있음' : '실행 중 (포트 ${c.port})'}');
   c?.close();
@@ -210,7 +228,10 @@ Future<void> watch(KimPaths paths, String which) async {
     }
     id = list.first['id'];
   }
-  stdout.writeln('회의 $id 를 보고 있어요. 지시를 입력하고 Enter를 누르면 다음 발언 전에 반영돼요. (끝내기: Ctrl+C)');
+  stdout.writeln('회의 $id 를 보고 있어요. 지시를 입력하고 Enter를 누르면 다음 발언 전에 반영돼요.');
+  stdout.writeln('  /재개          확인 필요 상태의 회의를 이어 가기 (결과 모를 요청은 다시 보내지 않고 건너뜀)');
+  stdout.writeln('  /참여 <팀원ID>  한도로 멈춘 팀원을 다시 참여시키기 (예: /참여 gemini:2)');
+  stdout.writeln('  끝내기: Ctrl+C');
   var shown = 0;
   var lastStatus = '';
   Future<void> refresh() async {
@@ -241,7 +262,27 @@ Future<void> watch(KimPaths paths, String which) async {
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     final t = line.trim();
     if (t.isEmpty) continue;
-    await c.post('/meetings/$id/interject', {'text': t});
-    stdout.writeln('→ 지시 접수: 다음 발언 전에 반영돼요.');
+    try {
+      if (t == '/재개') {
+        await c.post('/meetings/$id/resume');
+        stdout.writeln('→ 재개했어요.');
+      } else if (t.startsWith('/참여 ')) {
+        final mid = t.substring(4).trim();
+        await c.post('/meetings/$id/members/${Uri.encodeComponent(mid)}/resume');
+        stdout.writeln('→ $mid 다시 참여.');
+      } else {
+        await c.post('/meetings/$id/interject', {'text': t});
+        stdout.writeln('→ 지시 접수: 다음 발언 전에 반영돼요.');
+      }
+    } catch (e) {
+      stdout.writeln('→ 실패: $e');
+    }
   }
+}
+
+/// CI 점검 전용 모의 Gemini (환경 변수 KIMTEAM_FAKE_GEMINI=1일 때만)
+class _FakeGemini implements Adapter {
+  @override
+  Future<TurnResult> perform(TurnTask task) async =>
+      Spoke(task.conclude ? '모의 결론' : '모의 Gemini ${task.round}라운드 발언');
 }

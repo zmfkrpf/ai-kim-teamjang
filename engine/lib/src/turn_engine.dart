@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'model.dart';
 import 'store.dart';
@@ -86,6 +87,44 @@ class TurnEngine {
     return seq;
   }
 
+  /// 메모리 변경과 저장을 한 묶음으로: 저장이 실패하면 메모리도 원래대로 되돌린다.
+  T _atomic<T>(T Function() body) {
+    final meetingJson = jsonEncode(meeting.toJson());
+    final turnsJson = [for (final t in meeting.turns) t.toJson()];
+    try {
+      return body();
+    } catch (_) {
+      final j = jsonDecode(meetingJson) as Map<String, dynamic>;
+      meeting.status = MeetingStatus.values.byName(j['status']);
+      meeting.entries
+        ..clear()
+        ..addAll([for (final e in j['entries'] as List) Entry.fromJson(Map<String, dynamic>.from(e))]);
+      meeting.pendingInterjections
+        ..clear()
+        ..addAll(List<String>.from(j['pendingInterjections'] ?? const []));
+      for (final x in (j['members'] as List? ?? const [])) {
+        final saved = Member.fromJson(Map<String, dynamic>.from(x));
+        final live = meeting.members[saved.id];
+        if (live != null) {
+          live.paused = saved.paused;
+          live.resetAt = saved.resetAt;
+        }
+      }
+      final keep = {for (final t in turnsJson) t['id']: t};
+      meeting.turns.removeWhere((t) => !keep.containsKey(t.id));
+      for (final t in meeting.turns) {
+        final saved = Turn.fromJson(keep[t.id]!);
+        t
+          ..status = saved.status
+          ..attemptId = saved.attemptId
+          ..prompt = saved.prompt
+          ..versionAtDispatch = saved.versionAtDispatch
+          ..result = saved.result;
+      }
+      rethrow;
+    }
+  }
+
   void _add(EntryKind kind, String text, {String? memberId}) {
     meeting.entries.add(Entry(kind: kind, text: text, memberId: memberId, round: meeting.round, at: now()));
   }
@@ -106,10 +145,12 @@ class TurnEngine {
 
   void start() {
     if (meeting.status != MeetingStatus.draft) return;
-    meeting.status = MeetingStatus.running;
-    _add(EntryKind.agenda, meeting.agenda);
-    final t = _newTurn(1, meeting.order.first, TurnKind.speech);
-    _commit('meeting_started', turns: [t], turnId: t.id);
+    _atomic(() {
+      meeting.status = MeetingStatus.running;
+      _add(EntryKind.agenda, meeting.agenda);
+      final t = _newTurn(1, meeting.order.first, TurnKind.speech);
+      _commit('meeting_started', turns: [t], turnId: t.id);
+    });
   }
 
   bool _allPaused() => meeting.order.every((id) => members[id]!.isPausedAt(now()));
@@ -147,9 +188,11 @@ class TurnEngine {
 
     if (_allPaused()) {
       if (meeting.status != MeetingStatus.paused) {
-        meeting.status = MeetingStatus.paused;
-        _add(EntryKind.notice, '모든 팀원이 사용 한도에 도달해 회의를 잠시 멈췄어요. 추가 결제 없이 기다려요.');
-        _commit('meeting_paused');
+        _atomic(() {
+          meeting.status = MeetingStatus.paused;
+          _add(EntryKind.notice, '모든 팀원이 사용 한도에 도달해 회의를 잠시 멈췄어요. 추가 결제 없이 기다려요.');
+          _commit('meeting_paused');
+        });
       }
       return false;
     }
@@ -157,35 +200,44 @@ class TurnEngine {
 
     var t = currentTurn!;
     if (t.finished) {
-      final next = _makeNext(t);
+      final next = _atomic(() {
+        final n = _makeNext(t);
+        if (n != null) _commit('turn_created', turns: [n], turnId: n.id);
+        return n;
+      });
       if (next == null) return false;
-      _commit('turn_created', turns: [next], turnId: next.id);
       t = next;
     }
     if (t.status != TurnStatus.ready) return false; // 실행 중·호스트 대기·확인 필요
 
     final member = members[t.memberId]!;
     if (member.isPausedAt(now())) {
-      t.status = TurnStatus.skipped;
-      t.result = 'paused';
-      _add(EntryKind.notice, '${member.name}은(는) 한도에 걸려 이번 차례를 건너뛰어요.', memberId: member.id);
-      _commit('turn_skipped', turns: [t], turnId: t.id);
+      final skip = t;
+      _atomic(() {
+        skip.status = TurnStatus.skipped;
+        skip.result = 'paused';
+        _add(EntryKind.notice, '${member.name}은(는) 한도에 걸려 이번 차례를 건너뛰어요.', memberId: member.id);
+        _commit('turn_skipped', turns: [skip], turnId: skip.id);
+      });
       return true;
     }
 
     // 다음 발언 전에 사용자 개입을 회의록에 넣는다
     if (meeting.pendingInterjections.isNotEmpty) {
-      for (final x in meeting.pendingInterjections) {
-        _add(EntryKind.interjection, x);
-      }
-      meeting.pendingInterjections.clear();
-      _commit('interjections_applied');
+      _atomic(() {
+        for (final x in meeting.pendingInterjections) {
+          _add(EntryKind.interjection, x);
+        }
+        meeting.pendingInterjections.clear();
+        _commit('interjections_applied');
+      });
     }
 
     // 차례 선점 (한 번만 성공) → 그 뒤에만 외부로 보낸다
     final attempt = newAttemptId();
     final draft = Turn.fromJson(t.toJson())..attemptId = attempt;
-    final task = TurnTask.snapshot(meeting: meeting, turn: draft, member: member, members: members);
+    final task = TurnTask.snapshot(
+        meeting: meeting, turn: draft, member: member, members: members, deadline: DateTime.now().add(adapterTimeout));
     if (!store.claimTurn(meeting, t, attempt, task.instructions, meeting.version)) return false;
     t
       ..status = TurnStatus.running
@@ -195,7 +247,8 @@ class TurnEngine {
     onEvent?.call(EngineEvent(store.lastSeq, meeting.id, 'started', t.id));
 
     if (member.mode == MemberMode.host) {
-      _waitHost(t);
+      final host = t;
+      _atomic(() => _waitHost(host));
       return true;
     }
 
@@ -203,13 +256,16 @@ class TurnEngine {
     try {
       r = await adapters[member.id]!.perform(task).timeout(adapterTimeout);
     } on TimeoutException {
-      r = Failed('응답 시간 초과 (${adapterTimeout.inSeconds}초)');
+      task.cancel(); // 어댑터가 뒤늦게 재시도하지 못하게 막는다
+      r = Failed('응답 시간 초과 (${adapterTimeout.inSeconds}초, 공급자 처리 결과 미확인)');
     } catch (e) {
       r = Failed('$e');
     }
+    task.cancel();
     // 그 사이 이 차례가 다른 결과로 정리됐다면 늦게 온 답은 버린다
     if (t.status != TurnStatus.running || t.attemptId != attempt) return true;
-    _apply(t, member, r);
+    final done = t;
+    _atomic(() => _apply(done, member, r));
     return true;
   }
 
@@ -277,16 +333,20 @@ class TurnEngine {
     final t = meeting.turns.where((x) => x.id == turnId).firstOrNull;
     if (t == null || t.attemptId != attemptId) return SubmitOutcome.outOfTurn;
     if (t.status == TurnStatus.done || t.status == TurnStatus.superseded) {
-      return t.result == text ? SubmitOutcome.duplicate : SubmitOutcome.conflict;
+      return t.result == text.trim() ? SubmitOutcome.duplicate : SubmitOutcome.conflict;
     }
     if (t.status != TurnStatus.waitingHost || meeting.status != MeetingStatus.waitingHost) return SubmitOutcome.outOfTurn;
-    return _accept(t, members[t.memberId]!, text);
+    final body = text.trim();
+    if (body.isEmpty) return SubmitOutcome.invalid; // 빈 발언·결론은 받지 않고 같은 차례를 유지
+    return _atomic(() => _accept(t, members[t.memberId]!, body));
   }
 
   /// 회의록에 알림을 남긴다 (예: 무료 키 데이터 활용 고지)
   void addNotice(String text) {
-    _add(EntryKind.notice, text);
-    _commit('notice');
+    _atomic(() {
+      _add(EntryKind.notice, text);
+      _commit('notice');
+    });
   }
 
   /// 사용자 중간 개입. 다음 발언 전에 회의록에 들어간다.
@@ -294,32 +354,40 @@ class TurnEngine {
   void interject(String text) {
     final x = text.trim();
     if (x.isEmpty) return;
-    meeting.pendingInterjections.add(x);
-    if (meeting.status == MeetingStatus.done) {
-      final who = _concluder();
-      if (who != null) {
-        final t = _newTurn(meeting.round, who, TurnKind.conclusion);
-        meeting.status = MeetingStatus.running;
-        _commit('interjected', turns: [t], turnId: t.id);
-        return;
+    _atomic(() {
+      meeting.pendingInterjections.add(x);
+      if (meeting.status == MeetingStatus.done) {
+        final who = _concluder();
+        if (who != null) {
+          final t = _newTurn(meeting.round, who, TurnKind.conclusion);
+          meeting.status = MeetingStatus.running;
+          _commit('interjected', turns: [t], turnId: t.id);
+          return;
+        }
       }
-    }
-    _commit('interjected');
+      _commit('interjected');
+    });
   }
 
   /// 한도로 멈춘 팀원을 사용자가 다시 참여시킨다 (초기화 시각 미확인일 때)
   void resumeMember(String memberId) {
     final m = members[memberId];
     if (m == null) return;
-    m.paused = false;
-    m.resetAt = null;
-    if (meeting.status == MeetingStatus.paused) meeting.status = MeetingStatus.running;
-    _commit('member_resumed');
+    _atomic(() {
+      m.paused = false;
+      m.resetAt = null;
+      if (meeting.status == MeetingStatus.paused) meeting.status = MeetingStatus.running;
+      _commit('member_resumed');
+    });
   }
 
   /// '확인 필요' 상태에서 이어 가기. 결과를 알 수 없는 차례는 건너뛰고, 실패한 결론은 다시 맡긴다.
   void resume() {
     if (meeting.status != MeetingStatus.needsAttention) return;
+    _atomic(_resume);
+  }
+
+  void _resume() {
     final changed = <Turn>[];
     for (final t in meeting.turns.where((t) => t.status == TurnStatus.review)) {
       t.status = TurnStatus.failed;
@@ -338,6 +406,10 @@ class TurnEngine {
   void _recover() {
     final running = meeting.turns.where((t) => t.status == TurnStatus.running).toList();
     if (running.isEmpty) return;
+    _atomic(() => _markReview(running));
+  }
+
+  void _markReview(List<Turn> running) {
     for (final t in running) {
       t.status = TurnStatus.review;
       _add(EntryKind.notice, '${members[t.memberId]?.name ?? t.memberId}에게 보낸 요청의 결과를 알 수 없어요. 자동으로 다시 보내지 않아요.',

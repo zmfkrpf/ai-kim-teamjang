@@ -124,6 +124,17 @@ class McpConnector {
           },
         ],
         {
+          'name': 'resume_meeting',
+          'description': '확인 필요 상태의 회의를 사용자가 원할 때만 재개합니다. 결과를 알 수 없는 요청은 다시 보내지 않고 건너뜁니다.',
+          'inputSchema': {
+            'type': 'object',
+            'properties': {
+              'meeting_id': {'type': 'string'},
+            },
+            'required': ['meeting_id'],
+          },
+        },
+        {
           'name': 'get_meeting',
           'description': '회의 상태와 회의록 전체를 봅니다.',
           'inputSchema': {
@@ -163,6 +174,9 @@ class McpConnector {
             'text': args['text'],
           });
           final outcome = r['outcome'];
+          if (outcome == 'invalid') {
+            return _render(r['meeting'], prefix: '[확인] 빈 발언은 제출할 수 없어요. 같은 차례이니 내용을 작성해 다시 제출하세요.\n\n');
+          }
           if (outcome == 'outOfTurn' || outcome == 'conflict') {
             return _render(r['meeting'], prefix: '[확인] 제출한 차례가 현재 차례와 맞지 않아 반영하지 않았어요 ($outcome). 아래 현재 상태를 따르세요.\n\n');
           }
@@ -194,6 +208,12 @@ class McpConnector {
         case 'get_meeting':
           final v = await c.get('/meetings/${args['meeting_id']}');
           return _text(_transcript(v));
+        case 'resume_meeting':
+          final id = '${args['meeting_id']}';
+          await c.post('/meetings/$id/resume');
+          _polls[id] = 0;
+          final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
+          return _render(w, prefix: '[확인] 사용자 요청으로 회의를 재개했어요. 결과를 알 수 없던 요청은 다시 보내지 않고 건너뛰었어요.\n\n');
         default:
           return _text('알 수 없는 도구: $name', error: true);
       }
@@ -261,7 +281,9 @@ class McpConnector {
         return _text('$prefix[멈춤] 참여 AI가 모두 사용 한도에 도달해 추가 결제 없이 멈췄어요. 사용자에게 알리고 멈추세요.\n\n${_lastNotice(v)}',
             structured: structured);
       case 'needsAttention':
-        return _text('$prefix[확인 필요] 사용자 확인이 필요한 상태예요. 아래 내용을 사용자에게 알리고 멈추세요.\n\n${_lastNotice(v)}',
+        return _text(
+            '$prefix[확인 필요] 사용자 확인이 필요한 상태예요. 아래 내용을 사용자에게 알리고 멈추세요. '
+            '사용자가 이어 가자고 하면 resume_meeting(meeting_id="$id")을 호출하세요.\n\n${_lastNotice(v)}',
             structured: structured);
       default:
         return _text('$prefix상태: ${v['status']}', structured: structured);

@@ -34,6 +34,9 @@ class EngineServer {
   final _events = StreamController<EngineEvent>.broadcast();
   final Map<String, DateTime> _clients = {};
   late DateTime _started;
+
+  /// 마지막으로 화면·커넥터와 주고받은 시각 (접속 종료 포함)
+  DateTime? _lastContact;
   Timer? _idleTimer;
 
   EngineServer({
@@ -53,6 +56,7 @@ class EngineServer {
 
   Future<void> start({int port = 0}) async {
     _started = now();
+    _lastContact = null;
     _restoreAll();
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
     _server!.listen(_handle);
@@ -112,11 +116,17 @@ class EngineServer {
 
   bool get _busy => _engines.values.any((e) => e.currentTurn?.status == TurnStatus.running);
 
-  void _checkIdle() {
+  /// 유휴 종료 판정 (시험용으로 공개). 마지막 접촉(접속 종료 포함)부터 유예 시간을 센다.
+  bool shouldExitIdle() {
     final t = now();
-    if (t.difference(_started) < idleGrace) return;
+    final since = _lastContact ?? _started;
+    if (t.difference(since) < idleGrace) return false;
     final alive = _clients.values.any((seen) => t.difference(seen) < idleGrace);
-    if (!alive && !_busy) {
+    return !alive && !_busy;
+  }
+
+  void _checkIdle() {
+    if (shouldExitIdle()) {
       log?.call('연결된 화면이 없어 엔진을 종료해요');
       _idleTimer?.cancel();
       onIdleExit?.call();
@@ -201,7 +211,23 @@ class EngineServer {
     return view(id);
   }
 
-  TurnEngine _engine(String id) => _engines[id] ?? (throw _NotFound());
+  /// 메모리에 없는 회의(예: 재시작 뒤의 완료 회의)도 저장소에서 다시 연다
+  TurnEngine _engine(String id) {
+    final e = _engines[id];
+    if (e != null) return e;
+    final m = store.load(id);
+    if (m == null) throw _NotFound();
+    final kinds = {for (final mem in m.members.values) mem.id: mem.mode == MemberMode.host ? 'host' : mem.id.split(':').first};
+    _kinds[id] = kinds;
+    return _engines[id] = TurnEngine.restore(
+      store: store,
+      meetingId: id,
+      adapters: _adapters(kinds),
+      now: now,
+      adapterTimeout: adapterTimeout,
+      onEvent: _events.add,
+    );
+  }
 
   /// 회의가 사람(호스트)·사용자 쪽으로 넘어오거나 끝날 때까지 기다린다 (최대 [timeout]).
   Future<Map<String, dynamic>> waitBlocked(String id, Duration timeout) async {
@@ -231,7 +257,10 @@ class EngineServer {
       if (req.headers.value('origin') != null) throw _Forbidden('브라우저 접속은 허용하지 않아요');
       if (req.headers.value(HttpHeaders.authorizationHeader) != 'Bearer $token') throw _Forbidden('인증 실패');
       final client = req.headers.value('x-kimteam-client');
-      if (client != null) _clients[client] = now();
+      if (client != null) {
+        _clients[client] = now();
+        _lastContact = now();
+      }
 
       final seg = req.uri.pathSegments;
       final body = req.method == 'POST' ? await _body(req) : const <String, dynamic>{};
@@ -243,6 +272,7 @@ class EngineServer {
           out = {'ok': true};
         case ('POST', ['bye']):
           if (client != null) _clients.remove(client);
+          _lastContact = now();
           out = {'ok': true};
         case ('GET', ['meetings']):
           out = [

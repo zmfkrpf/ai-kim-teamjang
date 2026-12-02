@@ -262,9 +262,28 @@ class TurnTask {
   final bool conclude;
   final String instructions;
 
-  TurnTask._(this.meetingId, this.turnId, this.round, this.attemptId, this.member, this.conclude, this.instructions);
+  /// 이 시각이 지나면 어댑터는 새 요청을 보내면 안 된다
+  final DateTime? deadline;
+  bool _cancelled = false;
 
-  factory TurnTask.snapshot({required Meeting meeting, required Turn turn, required Member member, required Map<String, Member> members}) {
+  TurnTask._(this.meetingId, this.turnId, this.round, this.attemptId, this.member, this.conclude, this.instructions, this.deadline);
+
+  /// 엔진이 이 차례를 포기함 (시간 초과 등)
+  void cancel() => _cancelled = true;
+
+  /// 새 요청을 보내면 안 되는 상태인지 (취소됐거나 마감이 지남)
+  bool get expired => _cancelled || (deadline != null && !DateTime.now().isBefore(deadline!));
+
+  /// [wait]만큼 기다린 뒤에도 마감 전인지
+  bool fitsBeforeDeadline(Duration wait) => !_cancelled && (deadline == null || DateTime.now().add(wait).isBefore(deadline!));
+
+  factory TurnTask.snapshot({
+    required Meeting meeting,
+    required Turn turn,
+    required Member member,
+    required Map<String, Member> members,
+    DateTime? deadline,
+  }) {
     final conclude = turn.kind == TurnKind.conclusion;
     final b = StringBuffer()
       ..writeln('당신은 AI김팀장 회의에 참석한 ${member.name}입니다.')
@@ -288,7 +307,7 @@ class TurnTask {
       b.writeln('과업: ${turn.round}라운드 당신 차례입니다. 앞선 발언을 검토하고 당신의 의견을 작성해 보고하세요. '
           '팀장님(사용자)의 지시가 있다면 반드시 반영하세요.');
     }
-    return TurnTask._(meeting.id, turn.id, turn.round, turn.attemptId!, member, conclude, b.toString());
+    return TurnTask._(meeting.id, turn.id, turn.round, turn.attemptId!, member, conclude, b.toString(), deadline);
   }
 }
 
@@ -336,6 +355,9 @@ enum SubmitOutcome {
 
   /// 결론 작성 중 사용자 개입이 와서 초안을 보존하고 결론을 다시 써야 함
   needsRewrite,
+
+  /// 빈 발언 등 받을 수 없는 내용 (같은 차례 유지)
+  invalid,
 }
 
 final _rand = Random.secure();

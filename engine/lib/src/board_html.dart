@@ -40,6 +40,7 @@ form button{border:0;border-radius:8px;padding:8px 14px;background:var(--accent)
 let seq=0;const pend={};let meetingId=null;let timer=null;let last=null;
 const post=m=>window.parent.postMessage(m,'*');
 const req=(method,params)=>new Promise(r=>{const id=++seq;pend[id]=r;post({jsonrpc:'2.0',id,method,params});});
+function fail(msg){document.getElementById('meta').textContent=msg;document.getElementById('f').style.display='none';}
 const note=(method,params)=>post({jsonrpc:'2.0',method,params:params||{}});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const label={running:'발언 진행 중',waitingHost:'Claude 차례',paused:'모두 한도 도달 · 멈춤',needsAttention:'확인 필요',done:'회의 완료',draft:'준비 중'};
@@ -58,15 +59,19 @@ function render(v){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('.more');if(!b)return;document.getElementById('t'+b.dataset.i).classList.remove('clip');b.remove();});
 function fromResult(r){if(r&&r.structuredContent&&r.structuredContent.board)render(r.structuredContent.board);}
-async function refresh(){if(!meetingId)return;const r=await req('tools/call',{name:'board_data',arguments:{meeting_id:meetingId}});fromResult(r);}
+async function refresh(){if(!meetingId)return;const r=await req('tools/call',{name:'board_data',arguments:{meeting_id:meetingId}});if(r.__error){fail('보드 갱신 실패. 회의 ID '+meetingId+' · kimteam.exe watch '+meetingId+' 로 이어 보세요.');if(timer){clearInterval(timer);timer=null;}return;}fromResult(r);}
 document.getElementById('f').addEventListener('submit',async e=>{e.preventDefault();const i=document.getElementById('say');const t=i.value.trim();if(!t||!meetingId)return;i.value='';const r=await req('tools/call',{name:'add_instruction',arguments:{meeting_id:meetingId,text:t}});fromResult(r);});
 window.addEventListener('message',e=>{const m=e.data;if(!m||m.jsonrpc!=='2.0')return;
-  if(m.id!=null&&pend[m.id]&&(('result' in m)||('error' in m))){pend[m.id](m.result||{});delete pend[m.id];return;}
+  if(m.id!=null&&pend[m.id]&&(('result' in m)||('error' in m))){pend[m.id](('error' in m)?{__error:m.error}:(m.result||{}));delete pend[m.id];return;}
   switch(m.method){
     case 'ui/notifications/tool-input':if(m.params&&m.params.arguments&&m.params.arguments.meeting_id)meetingId=m.params.arguments.meeting_id;break;
     case 'ui/notifications/tool-result':fromResult(m.params);if(!timer&&last&&last.status!=='done')timer=setInterval(refresh,3000);break;
     case 'ui/resource-teardown':if(timer)clearInterval(timer);post({jsonrpc:'2.0',id:m.id,result:{}});break;
   }});
 new ResizeObserver(()=>note('ui/notifications/size-changed',{width:document.body.scrollWidth,height:document.body.scrollHeight})).observe(document.body);
-(async()=>{await req('ui/initialize',{protocolVersion:'2026-01-26',clientInfo:{name:'kimteam-board',version:'0.3.0'},appCapabilities:{}});note('ui/notifications/initialized');})();
+(async()=>{
+  const r=await Promise.race([req('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'kimteam-board',version:'0.3.1'},appCapabilities:{}}),new Promise(ok=>setTimeout(()=>ok({__error:{message:'응답 없음'}}),8000))]);
+  if(r.__error){fail('보드를 열지 못했어요 ('+(r.__error.message||'초기화 거절')+'). 회의는 채팅에서 계속돼요. 명령창에서 kimteam.exe watch 로 같은 회의를 볼 수 있어요.');return;}
+  note('ui/notifications/initialized');
+})();
 </script></body></html>''';

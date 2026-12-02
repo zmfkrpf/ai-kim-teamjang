@@ -171,4 +171,52 @@ void main() {
     final after = await m.call('add_instruction', {'meeting_id': id, 'text': '근거를 표로'});
     expect(((after['structuredContent'] as Map)['board'] as Map)['pendingInterjections'], ['근거를 표로']);
   });
+
+  test('빈 발언은 받지 않고 같은 차례를 다시 쓰라고 안내한다', () async {
+    await boot();
+    final m = mcp();
+    final r0 = await m.call('start_meeting', {'agenda': '빈 발언 시험', 'rounds': 1});
+    final s = r0['structuredContent'] as Map<String, dynamic>;
+    final r = await m.call('submit_turn_and_wait', {'meeting_id': s['meeting_id'], 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': '   '});
+    expect(text(r), contains('빈 발언'));
+    expect((r['structuredContent'] as Map)['turn_id'], s['turn_id']);
+  });
+
+  test('완료된 회의도 엔진 재시작 뒤 같은 결론 재제출에 기존 결과(duplicate)를 돌려준다', () async {
+    final store = SqliteStore.memory();
+    final s1 = EngineServer(store: store, adapterFor: (k, id) => k == 'gemini' ? FakeAdapter('Gemini') : null);
+    await s1.start();
+    final c1 = EngineClient(port: s1.port, token: s1.token, clientId: 't1');
+    final m = McpConnector(engine: () async => c1, waitStep: const Duration(seconds: 2));
+    var r = await m.call('start_meeting', {'agenda': '재시작 시험', 'rounds': 1});
+    var sc = r['structuredContent'] as Map<String, dynamic>;
+    r = await m.call('submit_turn_and_wait', {'meeting_id': sc['meeting_id'], 'turn_id': sc['turn_id'], 'attempt_id': sc['attempt_id'], 'text': '의견'});
+    sc = r['structuredContent'] as Map<String, dynamic>;
+    final last = {'turnId': sc['turn_id'], 'attemptId': sc['attempt_id'], 'text': '결론'};
+    await c1.post('/meetings/${sc['meeting_id']}/submit', last);
+    c1.close();
+    await s1.close();
+
+    server = EngineServer(store: store, adapterFor: (k, id) => null);
+    await server.start();
+    client = EngineClient(port: server.port, token: server.token, clientId: 't2');
+    final again = await client.post('/meetings/${sc['meeting_id']}/submit', last);
+    expect(again['outcome'], 'duplicate');
+    expect(again['meeting']['status'], 'done');
+  });
+
+  test('유휴 종료는 마지막 화면이 떠난 시각부터 45초를 센다', () async {
+    var clock = DateTime.utc(2026, 12, 3, 9);
+    server = EngineServer(store: SqliteStore.memory(), adapterFor: (k, id) => null, now: () => clock);
+    await server.start();
+    client = EngineClient(port: server.port, token: server.token, clientId: 'ui');
+    clock = clock.add(const Duration(minutes: 10));
+    await client.post('/hello');
+    clock = clock.add(const Duration(seconds: 10));
+    await client.post('/bye');
+    clock = clock.add(const Duration(seconds: 40));
+    expect(server.shouldExitIdle(), isFalse);
+    clock = clock.add(const Duration(seconds: 6));
+    expect(server.shouldExitIdle(), isTrue);
+  });
 }
