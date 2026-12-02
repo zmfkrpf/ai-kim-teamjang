@@ -39,6 +39,7 @@ jobs:
       - name: Build board connector
         shell: bash
         run: |
+          mkdir -p connector/lib
           cp lib/board_core.dart connector/lib/board_core.dart
           cd connector
           dart pub get
