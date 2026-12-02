@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build apps
 
 on:
   push:
@@ -9,7 +9,54 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Windows platform files
+        shell: bash
+        run: |
+          if [ ! -d windows ]; then
+            flutter create . --platforms=windows --org com.bosskim --project-name ai_kim_teamjang
+            rm -f test/widget_test.dart
+          fi
+          sed -i 's/L"ai_kim_teamjang"/L"Boss Kim"/' windows/runner/main.cpp || true
+
+      - run: flutter pub get
+
+      - name: Analyze (errors only)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build Windows app
+        run: flutter build windows --release
+
+      - name: Build board connector
+        run: dart compile exe bin/board_server.dart -o build/windows/x64/runner/Release/board_server.exe
+
+      - name: Smoke test board connector
+        shell: pwsh
+        run: |
+          $req = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' + "`n" + '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' + "`n" + '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tasks","arguments":{}}}' + "`n"
+          $out = $req | ./build/windows/x64/runner/Release/board_server.exe
+          Write-Output $out
+          if (-not ($out -match 'submit_result')) { throw 'board connector did not list tools' }
+
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ai-kim-teamjang-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ai-kim-teamjang-windows.zip
+
+  android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,12 +81,8 @@ jobs:
           grep -q 'android.permission.INTERNET' $MANIFEST || \
             sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $MANIFEST
           sed -i 's#android:label="[^"]*"#android:label="AI김팀장"#' $MANIFEST
-          cat $MANIFEST
 
       - run: flutter pub get
-
-      - name: Analyze (errors only)
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build APK
         run: |
@@ -48,8 +91,16 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-kim-teamjang-apk
+          name: android
           path: ai-kim-teamjang.apk
+
+  release:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -57,4 +108,6 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: AI김팀장 빌드 ${{ github.run_number }}
           make_latest: true
-          files: ai-kim-teamjang.apk
+          files: |
+            out/windows/ai-kim-teamjang-windows.zip
+            out/android/ai-kim-teamjang.apk

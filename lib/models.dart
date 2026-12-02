@@ -15,6 +15,15 @@ class ProviderInfo {
       this.strength, this.keyUrl, this.hasFreeTier);
 }
 
+/// 구독 계정을 직접 전달할 때 여는 공식 웹 주소
+const providerWebUrl = <Provider, String>{
+  Provider.claude: 'https://claude.ai/new',
+  Provider.openai: 'https://chatgpt.com/',
+  Provider.gemini: 'https://gemini.google.com/app',
+  Provider.grok: 'https://grok.com/',
+  Provider.perplexity: 'https://www.perplexity.ai/',
+};
+
 const providerInfo = <Provider, ProviderInfo>{
   Provider.claude: ProviderInfo('Claude', 'C', Color(0xFFC15F3C),
       'claude-sonnet-5-5', '긴 글 · 검토', 'https://console.anthropic.com/settings/keys', false),
@@ -28,19 +37,35 @@ const providerInfo = <Provider, ProviderInfo>{
       'sonar', '출처 있는 조사', 'https://www.perplexity.ai/settings/api', false),
 };
 
-/// 팀원 = 연결된 계정(키) 하나
+/// 팀원이 일하는 방식
+/// - api: 무료 API 키로 앱이 자동 호출 (무료 팀원)
+/// - board: 구독 계정. Claude 데스크톱이 업무 게시판(로컬 커넥터)에서 일감을 가져가 처리
+/// - relay: 구독 계정. 사용자가 지시서를 공식 앱에 붙여넣고 답을 되돌려 놓음
+enum Channel { api, board, relay }
+
+const channelLabel = {
+  Channel.api: '무료 팀원',
+  Channel.board: '구독 팀원 · 데스크톱 연결',
+  Channel.relay: '구독 팀원 · 직접 전달',
+};
+
+/// 팀원 = 연결된 계정 하나
 class Member {
   String id;
   Provider provider;
   String label; // 예: Claude-회사
   String model;
   bool intern; // 무료 키
+  Channel channel;
   Member(
       {required this.id,
       required this.provider,
       required this.label,
       required this.model,
-      this.intern = false});
+      this.intern = false,
+      this.channel = Channel.api});
+
+  bool get isExternal => channel != Channel.api;
 
   ProviderInfo get info => providerInfo[provider]!;
 
@@ -50,6 +75,7 @@ class Member {
         'label': label,
         'model': model,
         'intern': intern,
+        'channel': channel.name,
       };
   static Member fromJson(Map<String, dynamic> j) => Member(
         id: j['id'],
@@ -57,6 +83,7 @@ class Member {
         label: j['label'],
         model: j['model'],
         intern: j['intern'] ?? false,
+        channel: Channel.values.asNameMap()[j['channel']] ?? Channel.api,
       );
 }
 

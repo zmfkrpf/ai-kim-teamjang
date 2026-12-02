@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'board.dart';
 import 'models.dart';
 import 'store.dart';
 import 'ui_common.dart';
@@ -10,6 +11,7 @@ import 'ui_team.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   Store.i.load();
+  Board.i.start();
   runApp(const BossKimApp());
 }
 
@@ -20,6 +22,13 @@ class BossKimApp extends StatelessWidget {
         title: 'AI김팀장',
         debugShowCheckedModeBanner: false,
         theme: appTheme(),
+        // PC 창이 넓어도 읽기 좋은 폭으로
+        builder: (context, child) => ColoredBox(
+          color: ground,
+          child: Center(
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: child),
+          ),
+        ),
         home: const HomeScreen(),
       );
 }
@@ -54,6 +63,16 @@ class HomeScreen extends StatelessWidget {
               child: Text('팀장님, 오늘은\n무슨 일을 시킬까요?',
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, height: 1.35)),
             ),
+            ListenableBuilder(
+              listenable: Board.i,
+              builder: (context, _) => Board.i.openBoardCount == 0
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: NoteBox('Claude 데스크톱에 일감 ${Board.i.openBoardCount}개가 기다리고 있어요. Claude 데스크톱에서 "김팀장 일감 처리해"라고 입력하세요.',
+                          icon: Icons.inbox_outlined, warn: true),
+                    ),
+            ),
             _attendance(context),
             const SizedBox(height: 14),
             Row(children: [
@@ -72,8 +91,8 @@ class HomeScreen extends StatelessWidget {
               child: Row(children: [
                 const Expanded(
                     child: Text.rich(TextSpan(children: [
-                  TextSpan(text: '오늘 인건비 ', style: TextStyle(fontWeight: FontWeight.w700)),
-                  TextSpan(text: 'API 사용량', style: TextStyle(fontSize: 11, color: muted)),
+                  TextSpan(text: '오늘 무료 팀원 사용량 ', style: TextStyle(fontWeight: FontWeight.w700)),
+                  TextSpan(text: '무료 한도 안에서', style: TextStyle(fontSize: 11, color: muted)),
                 ]))),
                 Text(won(s.todayTokens), style: const TextStyle(fontWeight: FontWeight.w700)),
               ]),
@@ -81,7 +100,7 @@ class HomeScreen extends StatelessWidget {
             const SizedBox(height: 6),
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 4),
-              child: Text('요금은 각 AI 회사에 직접 나가요', style: TextStyle(fontSize: 11, color: muted)),
+              child: Text('AI김팀장은 추가 비용 없이 무료 키와 구독 계정만 써요', style: TextStyle(fontSize: 11, color: muted)),
             ),
           ]),
         );
@@ -115,7 +134,7 @@ class HomeScreen extends StatelessWidget {
         if (ms.isEmpty)
           const Padding(
             padding: EdgeInsets.only(bottom: 4),
-            child: Text('아직 팀원이 없어요. Gemini 무료 키로 첫 팀원을 추가해 보세요.', style: TextStyle(color: muted, fontSize: 13)),
+            child: Text('아직 팀원이 없어요. Gemini 무료 키로 첫 팀원을 추가하고, 구독 중인 Claude·ChatGPT를 구독 팀원으로 넣어 보세요.', style: TextStyle(color: muted, fontSize: 13)),
           )
         else
           Wrap(spacing: 14, runSpacing: 10, children: [
@@ -126,7 +145,7 @@ class HomeScreen extends StatelessWidget {
                   Avatar(m, size: 44),
                   const SizedBox(height: 4),
                   Text(m.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                  Text(m.intern ? '인턴' : '정규직', style: const TextStyle(fontSize: 10, color: muted)),
+                  Text(m.isExternal ? '구독' : '무료', style: const TextStyle(fontSize: 10, color: muted)),
                 ]),
               ),
           ]),

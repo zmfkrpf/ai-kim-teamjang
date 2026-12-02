@@ -4,7 +4,9 @@ import 'engine.dart';
 import 'models.dart';
 import 'store.dart';
 import 'ui_common.dart';
+import 'ui_external.dart';
 import 'ui_project.dart';
+import 'board.dart';
 
 class MeetingListScreen extends StatelessWidget {
   const MeetingListScreen({super.key});
@@ -308,6 +310,7 @@ class _MeetingRoomScreenState extends State<MeetingRoomScreen> {
         Expanded(
           child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(12, 4, 12, 12), children: [
             for (final msg in mt.messages) _bubble(msg),
+            ExternalTasksPanel(source: 'meeting:${mt.id}'),
             if (_busy) const Padding(padding: EdgeInsets.all(12), child: Center(child: CircularProgressIndicator())),
             if (mt.conclusion != null) _conclusionCard(),
           ]),
@@ -419,7 +422,14 @@ class _MeetingRoomScreenState extends State<MeetingRoomScreen> {
             IconButton.filled(
               style: IconButton.styleFrom(backgroundColor: _busy ? ink : navy, minimumSize: const Size(48, 48)),
               tooltip: _busy ? '답변 중단' : '보내기',
-              onPressed: _busy ? () => setState(() => _stop = true) : _send,
+              onPressed: _busy
+                  ? () async {
+                      setState(() => _stop = true);
+                      for (final t in Board.i.openFor('meeting:${mt.id}')) {
+                        await Board.i.cancel(t.id);
+                      }
+                    }
+                  : _send,
               icon: Icon(_busy ? Icons.stop : Icons.send, color: Colors.white),
             ),
           ]),

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'board.dart';
 import 'llm.dart';
 import 'models.dart';
 import 'store.dart';
@@ -19,6 +20,45 @@ String memberSystem(Member m, {String? persona, String role = '팀원'}) {
 String _clip(String s, [int max = 6000]) =>
     s.length <= max ? s : '${s.substring(0, max)}\n…(이하 생략)';
 
+
+/// 팀원에게 일을 시키는 단일 창구.
+/// 무료 팀원은 API로 바로, 구독 팀원은 업무 게시판에 일감을 올리고 결과를 기다린다.
+class Worker {
+  static Future<LlmReply> ask(Member m,
+      {required String system,
+      required List<ChatTurn> turns,
+      int maxTokens = 1500,
+      required String source,
+      required String title,
+      bool Function()? cancelled}) async {
+    if (!m.isExternal) {
+      return Llm.ask(m, system: system, turns: turns, maxTokens: maxTokens);
+    }
+    final body = StringBuffer()
+      ..writeln('[역할과 규칙]')
+      ..writeln(system)
+      ..writeln();
+    for (final t in turns) {
+      body.writeln(t.role == 'user' ? '[요청]' : '[이전 답변]');
+      body.writeln(t.text);
+      body.writeln();
+    }
+    body.writeln('위 요청에 대한 답변(결과물)만 작성해 주세요.');
+    final instructions = body.toString();
+    await Board.i.refresh();
+    // 앱을 다시 켰을 때 같은 일감이 이미 있으면 그걸 이어서 쓴다
+    String? existing;
+    for (final t in Board.i.tasks) {
+      if (t.source == source && t.title == title && t.instructions == instructions && t.status != 'cancelled') {
+        existing = t.id;
+      }
+    }
+    final id = existing ?? (await Board.i.post(source: source, title: title, instructions: instructions, member: m)).id;
+    final text = await Board.i.wait(id, cancelled: cancelled);
+    return LlmReply(text, 0);
+  }
+}
+
 // ───────────────────────── 회의하기 ─────────────────────────
 
 class MeetingEngine {
@@ -35,7 +75,10 @@ class MeetingEngine {
       final persona = mt.persona[id] ?? '중립적';
       final transcript = _transcript(mt);
       try {
-        final r = await Llm.ask(m,
+        final r = await Worker.ask(m,
+            source: 'meeting:${mt.id}',
+            title: '회의 "${mt.title}" 발언',
+            cancelled: cancelled,
             system:
                 '${memberSystem(m, persona: persona)}\n- 지금은 여러 AI가 함께하는 회의다. 앞 사람의 말을 읽고 보태거나 반박하라. 같은 말을 되풀이하지 말고 짧고 핵심적으로(10문장 이내) 말한다.',
             turns: [
@@ -101,7 +144,9 @@ class MeetingEngine {
         b.writeln('[참가자 $a] ${msg.text}\n');
       }
     }
-    final r = await Llm.ask(judge,
+    final r = await Worker.ask(judge,
+        source: 'meeting:${mt.id}',
+        title: '회의 "${mt.title}" 결론 정리',
         system:
             '${memberSystem(judge, role: '심판')}\n- 너는 토론에 끼지 않고 정리만 한다. 참가자가 누구인지 추측하지 않는다.',
         turns: [
@@ -131,12 +176,14 @@ class ProjectEngine {
   static Future<void> makePlan(Project p, {String? feedback}) async {
     final pm = _pm(p);
     final team = Store.i.members
-        .map((m) => '- id: ${m.id} / ${m.label} (${m.info.name}, 특기: ${m.info.strength}${m.intern ? ', 무료 키' : ''})')
+        .map((m) => '- id: ${m.id} / ${m.label} (${m.info.name}, 특기: ${m.info.strength}, ${m.isExternal ? '구독 팀원: 사람 손을 거쳐 느림, 핵심 작업에만' : '무료 팀원: 빠름, PM·정리·보조에 적합'})')
         .join('\n');
     final prev = feedback == null
         ? ''
         : '\n\n이전 계획안:\n${p.steps.map((s) => '- ${s.title}').join('\n')}\n팀장님 수정 요청: $feedback';
-    final r = await Llm.ask(pm,
+    final r = await Worker.ask(pm,
+        source: 'project:${p.id}',
+        title: '프로젝트 "${p.title}" 진행 계획안',
         system: '${memberSystem(pm, role: 'PM')}\n- 너는 팀원들에게 일을 나눠 맡기는 프로젝트 매니저다. 반드시 JSON만 출력한다.',
         turns: [
           ChatTurn('user', '''
@@ -204,8 +251,13 @@ JSON 형식:
     return b.toString();
   }
 
-  static Future<LlmReply> _ask(Member m, String sys, String user, Project p, {int max = 1800}) async {
-    final r = await Llm.ask(m, system: sys, turns: [ChatTurn('user', user)], maxTokens: max);
+  static Future<LlmReply> _ask(Member m, String sys, String user, Project p, {int max = 1800, String title = '작업'}) async {
+    final r = await Worker.ask(m,
+        system: sys,
+        turns: [ChatTurn('user', user)],
+        maxTokens: max,
+        source: 'project:${p.id}',
+        title: '${p.title} · $title');
     p.tokens += r.tokens;
     return r;
   }
@@ -268,7 +320,7 @@ JSON 형식:
         await Future.wait(s.assignments.map((a) async {
           final m = Store.i.member(a.memberId)!;
           final r = await _ask(m, memberSystem(m),
-              '$ctx\n\n지금 단계: ${s.title}\n당신이 맡은 일: ${a.task}\n결과물만 정리해서 내 주세요.', p);
+              '$ctx\n\n지금 단계: ${s.title}\n당신이 맡은 일: ${a.task}\n결과물만 정리해서 내 주세요.', p, title: s.title);
           a.output = r.text;
           onUpdate();
         }));
@@ -279,7 +331,7 @@ JSON 형식:
               .map((a) => '## ${Store.i.member(a.memberId)?.label} — ${a.task}\n${_clip(a.output ?? '', 4000)}')
               .join('\n\n');
           final r = await _ask(pm, memberSystem(pm, role: 'PM'),
-              '$ctx\n\n단계 "${s.title}"에서 팀원들이 나눠 한 결과입니다. 겹치는 것은 합치고 빠진 것은 표시해 하나의 결과물("${s.deliverable}")로 정리해 주세요.\n\n$parts', p, max: 2500);
+              '$ctx\n\n단계 "${s.title}"에서 팀원들이 나눠 한 결과입니다. 겹치는 것은 합치고 빠진 것은 표시해 하나의 결과물("${s.deliverable}")로 정리해 주세요.\n\n$parts', p, max: 2500, title: s.title);
           s.result = r.text;
         }
         break;
@@ -287,7 +339,7 @@ JSON 형식:
         await Future.wait(s.assignments.map((a) async {
           final m = Store.i.member(a.memberId)!;
           final r = await _ask(m, memberSystem(m),
-              '$ctx\n\n지금 단계: ${s.title}\n할 일: ${a.task}\n다른 팀원도 같은 일을 따로 하고 있어요. 스스로 판단해 결과를 내 주세요.', p);
+              '$ctx\n\n지금 단계: ${s.title}\n할 일: ${a.task}\n다른 팀원도 같은 일을 따로 하고 있어요. 스스로 판단해 결과를 내 주세요.', p, title: s.title);
           a.output = r.text;
           onUpdate();
         }));
@@ -296,22 +348,22 @@ JSON 형식:
             .map((a) => '## 안 ${String.fromCharCode(65 + n++)}\n${_clip(a.output ?? '', 4000)}')
             .join('\n\n');
         final r = await _ask(pm, '${memberSystem(pm, role: '심판')}\n- 안을 낸 사람이 누구인지 추측하지 않는다.',
-            '$ctx\n\n단계 "${s.title}"에서 같은 일을 따로 한 결과입니다. 비교 보고서를 써 주세요.\n형식:\n한 줄 결론: …\n모두 일치 (신뢰도 높음):\n- …\n의견 갈림 (팀장님 확인 필요):\n- 항목: 안 A는 …, 안 B는 … / 근거\n한 곳만 언급 (누락 또는 환각 가능성):\n- …\n\n$anon', p, max: 2500);
+            '$ctx\n\n단계 "${s.title}"에서 같은 일을 따로 한 결과입니다. 비교 보고서를 써 주세요.\n형식:\n한 줄 결론: …\n모두 일치 (신뢰도 높음):\n- …\n의견 갈림 (팀장님 확인 필요):\n- 항목: 안 A는 …, 안 B는 … / 근거\n한 곳만 언급 (누락 또는 환각 가능성):\n- …\n\n$anon', p, max: 2500, title: s.title);
         s.result = r.text;
         break;
       case Mode.relay:
         final w = Store.i.member(s.assignments[0].memberId)!;
         final v = Store.i.member(s.assignments[1].memberId)!;
         final d1 = await _ask(w, memberSystem(w),
-            '$ctx\n\n지금 단계: ${s.title}\n할 일: ${s.assignments[0].task}\n초안을 써 주세요.', p, max: 2500);
+            '$ctx\n\n지금 단계: ${s.title}\n할 일: ${s.assignments[0].task}\n초안을 써 주세요.', p, max: 2500, title: s.title);
         s.assignments[0].output = d1.text;
         onUpdate();
         final c = await _ask(v, memberSystem(v, persona: '비판적'),
-            '$ctx\n\n아래 초안을 검토해 고칠 점을 번호 목록으로 구체적으로 짚어 주세요.\n\n${_clip(d1.text)}', p);
+            '$ctx\n\n아래 초안을 검토해 고칠 점을 번호 목록으로 구체적으로 짚어 주세요.\n\n${_clip(d1.text)}', p, title: s.title);
         s.assignments[1].output = c.text;
         onUpdate();
         final d2 = await _ask(w, memberSystem(w),
-            '$ctx\n\n당신의 초안:\n${_clip(d1.text)}\n\n검토 의견:\n${_clip(c.text, 3000)}\n\n의견 중 타당한 것을 반영해 최종본을 써 주세요. 맨 끝에 "수정 이력:"으로 무엇을 왜 고쳤는지 3줄 이내로 적어 주세요.', p, max: 2500);
+            '$ctx\n\n당신의 초안:\n${_clip(d1.text)}\n\n검토 의견:\n${_clip(c.text, 3000)}\n\n의견 중 타당한 것을 반영해 최종본을 써 주세요. 맨 끝에 "수정 이력:"으로 무엇을 왜 고쳤는지 3줄 이내로 적어 주세요.', p, max: 2500, title: s.title);
         s.result = d2.text;
         break;
     }
@@ -321,7 +373,7 @@ JSON 형식:
     final pm = _pm(p);
     final r = await _ask(pm, memberSystem(pm, role: 'PM'),
         '${_context(p)}\n\n모든 단계가 끝났습니다. 최종 결과물("${p.finalDeliverable}")을 완성해 주세요. 맨 앞에 "결론:"으로 한두 문장 요약을 쓰고, 팀장님이 할 일이 있으면 마지막에 "할 일:" 목록으로 적어 주세요.',
-        p, max: 3000);
+        p, max: 3000, title: '최종 결과물');
     p.finalResult = r.text;
   }
 

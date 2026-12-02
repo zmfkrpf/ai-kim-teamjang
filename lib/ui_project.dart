@@ -4,6 +4,7 @@ import 'engine.dart';
 import 'models.dart';
 import 'store.dart';
 import 'ui_common.dart';
+import 'ui_external.dart';
 import 'ui_meeting.dart';
 
 void openProject(BuildContext context, Project p) {
@@ -28,13 +29,15 @@ class _NewProjectScreenState extends State<NewProjectScreen> {
   late String _pmId = _defaultPm();
   bool _busy = false;
   String? _error;
+  String? _pendingId;
 
   static const outputs = ['표 + 한 장 요약', '보고서', '체크리스트', 'PM이 정하기'];
 
   String _defaultPm() {
     final ms = Store.i.members;
-    final claude = ms.where((m) => m.provider == Provider.claude && !m.intern);
-    return (claude.isNotEmpty ? claude.first : ms.first).id;
+    // PM은 자주 일하므로 무료 팀원을 우선한다
+    final free = ms.where((m) => !m.isExternal);
+    return (free.isNotEmpty ? free.first : ms.first).id;
   }
 
   Future<void> _go() async {
@@ -55,6 +58,7 @@ class _NewProjectScreenState extends State<NewProjectScreen> {
       pmId: _pmId,
       fromMeetingId: widget.fromMeeting?.id,
     );
+    setState(() => _pendingId = p.id);
     try {
       await ProjectEngine.makePlan(p);
       Store.i.projects.add(p);
@@ -115,6 +119,7 @@ class _NewProjectScreenState extends State<NewProjectScreen> {
         ),
         const SizedBox(height: 12),
         if (_error != null) NoteBox(_error!, icon: Icons.error_outline, warn: true),
+        if (_busy && _pendingId != null) ExternalTasksPanel(source: 'project:$_pendingId'),
       ]),
       bottomNavigationBar: SafeArea(
         child: Padding(
@@ -236,6 +241,7 @@ class _PlanScreenState extends State<PlanScreen> {
           controller: _fix,
           decoration: const InputDecoration(labelText: '바꿀 점이 있으면 말해 주세요', hintText: '예: 조사는 Gemini도 같이 해줘'),
         ),
+        if (_busy) ExternalTasksPanel(source: 'project:${p.id}'),
       ]),
       bottomNavigationBar: SafeArea(
         child: Padding(
@@ -449,6 +455,7 @@ class _ProjectRoomScreenState extends State<ProjectRoomScreen> {
         ]),
       ),
       const SizedBox(height: 12),
+      ExternalTasksPanel(source: 'project:${p.id}'),
       if (cur != null && cur.status == StepStatus.running) _working(cur),
       if (cur != null && (cur.status == StepStatus.needsMe || cur.status == StepStatus.failed)) _myTurn(cur),
       if (running) ...[
