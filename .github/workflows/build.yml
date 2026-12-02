@@ -9,6 +9,18 @@ permissions:
   contents: write
 
 jobs:
+  engine-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Test turn engine
+        working-directory: engine
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test -r expanded
+
   windows:
     runs-on: windows-latest
     steps:

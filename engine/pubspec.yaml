@@ -1,0 +1,10 @@
+name: kimteam_engine
+description: AI김팀장 로컬 엔진 — 턴 엔진, AI 어댑터, 회의록 저장. Flutter 의존성 없음.
+publish_to: 'none'
+version: 0.3.0-dev
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dev_dependencies:
+  test: ^1.25.0
