@@ -1,6 +1,7 @@
 # 윈도우 실제 실행 점검: DPAPI 왕복, 엔진 단일 실행, 커넥터 도구 목록과 엔진 연결
 param([Parameter(Mandatory)] [string]$Out)
 $ErrorActionPreference = "Stop"
+$Out = [System.IO.Path]::GetFullPath($Out)
 $env:KIMTEAM_HOME = "$env:RUNNER_TEMP\kimhome"
 Remove-Item $env:KIMTEAM_HOME -Recurse -Force -ErrorAction SilentlyContinue
 

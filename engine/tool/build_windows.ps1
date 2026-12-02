@@ -3,6 +3,9 @@
 #   -Mcpb: 만들 .mcpb 경로
 param([Parameter(Mandatory)] [string]$Out, [Parameter(Mandatory)] [string]$Mcpb, [string]$Version = "0.3.0")
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
+$Out = [System.IO.Path]::GetFullPath($Out)
+$Mcpb = [System.IO.Path]::GetFullPath($Mcpb)
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Push-Location $PSScriptRoot/..
 dart pub get
