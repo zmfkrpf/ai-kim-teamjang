@@ -57,7 +57,7 @@ Future<void> serve(KimPaths paths) async {
 
   final store = SqliteStore.open(paths.database);
   final vault = Vault(paths);
-  final geminiByMember = <String, GeminiAdapter>{};
+  final geminiByMember = <String, Adapter>{};
 
   Adapter? adapterFor(String kind, String memberId) {
     if (kind == 'gemini') {
