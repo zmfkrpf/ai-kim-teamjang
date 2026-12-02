@@ -1,0 +1,4 @@
+# 엔진은 독립 패키지: 루트 설정(engine/** 제외)을 쓰지 않고 여기서 직접 검사한다
+analyzer:
+  language:
+    strict-casts: false
