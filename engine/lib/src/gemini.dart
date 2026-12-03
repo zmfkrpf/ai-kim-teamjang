@@ -21,11 +21,22 @@ class GeminiAdapter implements Adapter {
 
   final String Function() key;
   String? model;
+
+  /// 503 같은 일시 오류 때 같은 모델로 다시 보내기 전 기다리는 시간 (순서대로)
+  final List<Duration> transientDelays;
+
+  /// 이 키로 쓸 수 있는 생성 모델 (모델 선택 때 채움)
+  List<String> _available = const [];
   final HttpClient _http;
   final DateTime Function() now;
 
-  GeminiAdapter({required this.key, this.model, HttpClient? http, DateTime Function()? now})
-      : _http = http ?? HttpClient(),
+  GeminiAdapter({
+    required this.key,
+    this.model,
+    HttpClient? http,
+    DateTime Function()? now,
+    this.transientDelays = const [Duration(seconds: 3), Duration(seconds: 8)],
+  })  : _http = http ?? HttpClient(),
         now = now ?? DateTime.now;
 
   static const _base = 'https://generativelanguage.googleapis.com/v1beta';
@@ -56,6 +67,7 @@ class GeminiAdapter implements Adapter {
       for (final m in (j['models'] as List? ?? const []))
         if (((m['supportedGenerationMethods'] as List?) ?? const []).contains('generateContent')) '${m['name']}'.replaceFirst('models/', '')
     ];
+    _available = names;
     for (final p in preferred) {
       if (names.contains(p)) return p;
     }
@@ -83,6 +95,25 @@ class GeminiAdapter implements Adapter {
     return (exhausted: exhausted, retry: retry);
   }
 
+  /// 지금 모델이 붐빌 때 넘어갈 다음 무료 모델
+  Future<String?> _fallbackAfter(String current) async {
+    if (_available.isEmpty) {
+      try {
+        await pickModel();
+      } catch (_) {
+        return null;
+      }
+    }
+    final order = [...preferred.where(_available.contains)];
+    final i = order.indexOf(current);
+    for (final m in order.skip(i < 0 ? 0 : i + 1)) {
+      if (m != current) return m;
+    }
+    return null;
+  }
+
+  static bool _transient(int code) => code == 500 || code == 502 || code == 503 || code == 504;
+
   @override
   Future<TurnResult> perform(TurnTask task) async {
     const late = Failed('마감 시각이 지나 Gemini에 새 요청을 보내지 않았어요');
@@ -92,19 +123,29 @@ class GeminiAdapter implements Adapter {
     } catch (e) {
       return Failed('Gemini 연결 확인 실패: $e');
     }
-    for (var attempt = 0; attempt < 2; attempt++) {
+    var rateRetried = false;
+    var transientOnModel = 0;
+    final tried = <String>{model!};
+    String lastError = '';
+    for (var attempt = 0; attempt < 8; attempt++) {
       // 생성 요청 직전에 마감·취소를 확인한다 (마감 뒤 새 생성 요청 0건)
       if (task.expired) return late;
-      final (code, j) = await _send('POST', '/models/$model:generateContent', {
-        'contents': [
-          {
-            'role': 'user',
-            'parts': [
-              {'text': task.instructions}
-            ]
-          }
-        ],
-      });
+      int code;
+      Map<String, dynamic> j;
+      try {
+        (code, j) = await _send('POST', '/models/$model:generateContent', {
+          'contents': [
+            {
+              'role': 'user',
+              'parts': [
+                {'text': task.instructions}
+              ]
+            }
+          ],
+        });
+      } on IOException catch (e) {
+        (code, j) = (503, {'raw': '네트워크 오류: $e'});
+      }
       if (code == 200) {
         final parts = (j['candidates'] as List?)?.firstOrNull?['content']?['parts'] as List? ?? const [];
         final text = parts.map((p) => p['text'] ?? '').join().trim();
@@ -113,19 +154,36 @@ class GeminiAdapter implements Adapter {
       }
       if (code == 429) {
         final c = classify429(j);
-        if (!c.exhausted && attempt == 0) {
+        if (!c.exhausted && !rateRetried) {
           // 잠깐의 속도 제한: 마감 안에 다시 보낼 수 있을 때만 한 번 기다렸다 재시도
           if (!task.fitsBeforeDeadline(c.retry!)) return Failed('Gemini 속도 제한 (${reason(j)}) · 마감 안에 재시도할 수 없어요');
+          rateRetried = true;
           await Future<void>.delayed(c.retry!);
           continue;
         }
         // 공급자가 리셋 시각을 정확히 주지 않으므로 추측하지 않는다
         return LimitHit(detail: reason(j));
       }
-      final why = reason(j);
-      if (why.toLowerCase().contains('api key not valid')) return const Failed('Gemini 키가 올바르지 않아요');
-      return Failed('Gemini 오류 $code: $why');
+      lastError = reason(j);
+      if (_transient(code)) {
+        // 서버가 잠깐 붐빔: 같은 모델로 잠시 뒤 재시도, 그래도 안 되면 다른 무료 모델로
+        if (transientOnModel < transientDelays.length) {
+          final wait = transientDelays[transientOnModel++];
+          if (!task.fitsBeforeDeadline(wait)) return Failed('Gemini 일시 오류 $code ($lastError) · 마감 안에 재시도할 수 없어요');
+          await Future<void>.delayed(wait);
+          continue;
+        }
+        final next = await _fallbackAfter(model!);
+        if (next != null && tried.add(next)) {
+          model = next; // 이후 차례도 덜 붐비는 모델로
+          transientOnModel = 0;
+          continue;
+        }
+        return Failed('Gemini 일시 오류 $code가 계속돼요 ($lastError)');
+      }
+      if (lastError.toLowerCase().contains('api key not valid')) return const Failed('Gemini 키가 올바르지 않아요');
+      return Failed('Gemini 오류 $code: $lastError');
     }
-    return const Failed('Gemini 요청 실패');
+    return Failed('Gemini 요청 실패 ($lastError)');
   }
 }
