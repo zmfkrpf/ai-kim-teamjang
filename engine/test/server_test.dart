@@ -169,7 +169,10 @@ void main() {
     expect(board['status'], 'waitingHost');
     expect(board['next'], 'Gemini');
     final after = await m.call('add_instruction', {'meeting_id': id, 'text': '근거를 표로'});
-    expect(((after['structuredContent'] as Map)['board'] as Map)['pendingInterjections'], ['근거를 표로']);
+    // Claude 차례 대기 중 지시는 Claude의 바로 그 발언부터 반영되도록 즉시 회의록에 들어간다
+    final shown = (after['structuredContent'] as Map)['board'] as Map;
+    expect(jsonEncode(shown), contains('근거를 표로'));
+    expect(shown.toString(), isNot(contains(server.token)));
   });
 
   test('빈 발언은 받지 않고 같은 차례를 다시 쓰라고 안내한다', () async {
