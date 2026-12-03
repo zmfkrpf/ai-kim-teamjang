@@ -126,6 +126,12 @@ class EngineServer {
   }
 
   void _checkIdle() {
+    final t = now();
+    _clients.removeWhere((id, seen) {
+      final stale = t.difference(seen) >= idleGrace;
+      if (stale) log?.call('화면 응답 없음 (연결 끊김으로 봐요): $id');
+      return stale;
+    });
     if (shouldExitIdle()) {
       log?.call('연결된 화면이 없어 엔진을 종료해요');
       _idleTimer?.cancel();
@@ -258,6 +264,7 @@ class EngineServer {
       if (req.headers.value(HttpHeaders.authorizationHeader) != 'Bearer $token') throw _Forbidden('인증 실패');
       final client = req.headers.value('x-kimteam-client');
       if (client != null) {
+        if (!_clients.containsKey(client)) log?.call('화면 연결: $client');
         _clients[client] = now();
         _lastContact = now();
       }
@@ -271,7 +278,7 @@ class EngineServer {
         case ('POST', ['hello']):
           out = {'ok': true};
         case ('POST', ['bye']):
-          if (client != null) _clients.remove(client);
+          if (client != null && _clients.remove(client) != null) log?.call('화면 연결 종료: $client');
           _lastContact = now();
           out = {'ok': true};
         case ('GET', ['meetings']):

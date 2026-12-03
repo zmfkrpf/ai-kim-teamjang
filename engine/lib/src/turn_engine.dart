@@ -332,6 +332,8 @@ class TurnEngine {
     if (meetingId != meeting.id) return SubmitOutcome.outOfTurn;
     final t = meeting.turns.where((x) => x.id == turnId).firstOrNull;
     if (t == null || t.attemptId != attemptId) return SubmitOutcome.outOfTurn;
+    // 발언을 쓰는 동안 사용자 지시가 들어와 차례를 새로 냈다면, 새 지시로 다시 쓰게 한다
+    if (t.status == TurnStatus.superseded && t.result == null) return SubmitOutcome.needsRewrite;
     if (t.status == TurnStatus.done || t.status == TurnStatus.superseded) {
       return t.result == text.trim() ? SubmitOutcome.duplicate : SubmitOutcome.conflict;
     }
@@ -356,6 +358,19 @@ class TurnEngine {
     if (x.isEmpty) return;
     _atomic(() {
       meeting.pendingInterjections.add(x);
+      // 호스트(Claude)가 발언 차례를 기다리는 중이면, 지시를 반영한 새 차례로 바꿔
+      // 바로 다음 발언(호스트 자신의 발언)부터 지시가 반영되게 한다. 결론은 제출 때 처리한다.
+      final cur = currentTurn;
+      if (meeting.status == MeetingStatus.waitingHost &&
+          cur != null &&
+          cur.status == TurnStatus.waitingHost &&
+          cur.kind == TurnKind.speech) {
+        cur.status = TurnStatus.superseded;
+        final again = _newTurn(cur.round, cur.memberId, TurnKind.speech);
+        meeting.status = MeetingStatus.running;
+        _commit('host_turn_reissued', turns: [cur, again], turnId: cur.id);
+        return;
+      }
       if (meeting.status == MeetingStatus.done) {
         final who = _concluder();
         if (who != null) {

@@ -156,4 +156,37 @@ void main() {
     expect(engine.meeting.turns.firstWhere((t) => t.memberId == 'gemini').status, TurnStatus.failed);
     expect(engine.meeting.status, MeetingStatus.done);
   });
+
+  test('Claude 발언 차례를 기다리는 중 들어온 지시는 Claude의 바로 그 발언부터 반영된다 (실기 시험 4)', () async {
+    const order = 'B에는 청소비 3만 원을 더해 주세요';
+    final members = [Member(id: 'claude', name: 'Claude', mode: MemberMode.host), Member(id: 'gemini', name: 'Gemini')];
+    final engine = makeEngine({
+      'claude': const HostSeat(),
+      'gemini': ReviewAdapter((task) async => Spoke(task.conclude ? 'G 결론' : 'Gemini 계산')),
+    }, rounds: 2, members: members);
+    await engine.runUntilBlocked(); // Claude 1라운드 대기
+    final r1 = engine.currentTurn!;
+    expect(engine.submitHostTurn(meetingId: 'm1', turnId: r1.id, attemptId: r1.attemptId!, text: 'C1'), SubmitOutcome.accepted);
+    await engine.runUntilBlocked(); // Gemini 1라운드 → Claude 2라운드 대기
+    final stale = engine.currentTurn!;
+    expect(stale.status, TurnStatus.waitingHost);
+    expect(stale.prompt, isNot(contains(order)));
+
+    engine.interject(order);
+    await engine.runUntilBlocked();
+    final fresh = engine.currentTurn!;
+    expect(fresh.id, isNot(stale.id));
+    expect(fresh.status, TurnStatus.waitingHost);
+    expect(fresh.round, 2);
+    expect(fresh.prompt, contains(order));
+    // 지시 전 차례로 제출하면 다시 쓰라고 돌려주고 기록하지 않는다
+    expect(engine.submitHostTurn(meetingId: 'm1', turnId: stale.id, attemptId: stale.attemptId!, text: '옛 검산'),
+        SubmitOutcome.needsRewrite);
+    expect(speeches(engine), isNot(contains('옛 검산')));
+    expect(engine.submitHostTurn(meetingId: 'm1', turnId: fresh.id, attemptId: fresh.attemptId!, text: 'C2 청소비 반영'),
+        SubmitOutcome.accepted);
+    await engine.runUntilBlocked();
+    expect(engine.meeting.entries.where((x) => x.kind == EntryKind.interjection).length, 1);
+    expect(speeches(engine), ['C1', 'Gemini 계산', 'C2 청소비 반영', 'Gemini 계산']);
+  });
 }

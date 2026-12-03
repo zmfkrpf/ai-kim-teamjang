@@ -182,7 +182,7 @@ class McpConnector {
           }
           _polls[id] = 0;
           final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
-          final pre = outcome == 'needsRewrite' ? '[확인] 결론을 쓰는 동안 사용자의 새 지시가 들어왔어요. 초안은 보관했고, 지시를 반영해 결론을 다시 써야 해요.\n\n' : '';
+          final pre = outcome == 'needsRewrite' ? '[확인] 이번 차례를 쓰는 동안 사용자의 새 지시가 들어와 반영되지 않았어요. 아래 새 차례의 지시를 반영해 다시 써서 제출하세요.\n\n' : '';
           return _render(w, prefix: pre);
         case 'wait_next':
           final id = '${args['meeting_id']}';
