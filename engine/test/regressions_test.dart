@@ -179,6 +179,7 @@ void main() {
     expect(fresh.status, TurnStatus.waitingHost);
     expect(fresh.round, 2);
     expect(fresh.prompt, contains(order));
+    expect(fresh.prompt, allOf(contains('LaTeX'), contains('"가정"')));
     // 지시 전 차례로 제출하면 다시 쓰라고 돌려주고 기록하지 않는다
     expect(engine.submitHostTurn(meetingId: 'm1', turnId: stale.id, attemptId: stale.attemptId!, text: '옛 검산'),
         SubmitOutcome.needsRewrite);

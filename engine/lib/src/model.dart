@@ -307,6 +307,12 @@ class TurnTask {
       b.writeln('과업: ${turn.round}라운드 당신 차례입니다. 앞선 발언을 검토하고 당신의 의견을 작성해 보고하세요. '
           '팀장님(사용자)의 지시가 있다면 반드시 반영하세요.');
     }
+    b
+      ..writeln()
+      ..writeln('작성 규칙:')
+      ..writeln('- 수식 기호(LaTeX, \$...\$, \\text 등)는 쓰지 말고 "120,000원 × 8시간 = 960,000원"처럼 일반 글자로 쓰세요.')
+      ..writeln('- 수치나 조건을 지적할 때는 근거가 된 안건·발언·지시 문장을 짧게 인용하세요.')
+      ..writeln('- 안건에 없는 조건을 쓸 때는 "가정"이라고 표시하세요.');
     return TurnTask._(meeting.id, turn.id, turn.round, turn.attemptId!, member, conclude, b.toString(), deadline);
   }
 }
