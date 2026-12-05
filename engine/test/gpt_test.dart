@@ -51,6 +51,7 @@ class MockOpenAI {
   String? lastNonce;
   String? lastChallenge;
   int tokenCount = 0;
+  int failExchanges = 0; // 처음 N번의 코드 교환을 invalid_grant로 거절
   int refreshCount = 0;
   String? refreshError; // 예: invalid_grant
   Duration refreshDelay = Duration.zero;
@@ -82,7 +83,8 @@ class MockOpenAI {
             tokenCount++;
             final verifier = f['code_verifier']!;
             final ch = b64url(SHA256Digest().process(Uint8List.fromList(ascii.encode(verifier))));
-            if (ch != lastChallenge || f['code'] != 'code-1' || f['resource'] != GptAuth.resource) {
+            if (failExchanges > 0 || ch != lastChallenge || f['code'] != 'code-1' || f['resource'] != GptAuth.resource) {
+              if (failExchanges > 0) failExchanges--;
               req.response.statusCode = 400;
               req.response.write(jsonEncode({'error': 'invalid_grant'}));
             } else {
@@ -243,6 +245,18 @@ void main() {
       expect(q2.containsKey('agent_name_hint'), isFalse);
       expect(q2['ext_agent_host_id'], q['ext_agent_host_id']);
       expect(auth.ready, isTrue); // 같은 등록·계정·워크스페이스면 확인 유지
+    });
+
+    test('코드 교환이 invalid_grant면 그 code는 버리고, 발급된 client_id로 한 번 더 로그인한다', () async {
+      mock.failExchanges = 1;
+      var retried = 0;
+      final s = await auth.signIn(openBrowser: mock.browser, port: 0, onRetry: () => retried++);
+      expect(retried, 1);
+      expect(mock.authorizeParams.length, 2);
+      expect(mock.authorizeParams[1]['client_id'], 'oaiapp_test1');
+      expect(mock.authorizeParams[1].containsKey('agent_name_hint'), isFalse);
+      expect(s.clientId, 'oaiapp_test1');
+      expect(s.planUse, isTrue);
     });
 
     test('서명이 위조된 ID 토큰이면 저장하지 않는다', () async {

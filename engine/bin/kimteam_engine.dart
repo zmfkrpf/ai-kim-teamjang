@@ -181,7 +181,10 @@ Future<void> connectGpt(KimPaths paths) async {
   stdout.writeln('※ ChatGPT Plus·Pro 요금제 사용량을 씁니다. 김팀장은 API 키나 추가 결제를 쓰지 않아요.');
   GptSession s;
   try {
-    s = await auth.signIn(openBrowser: _openBrowser);
+    s = await auth.signIn(
+      openBrowser: _openBrowser,
+      onRetry: () => stdout.writeln('\n로그인 확인이 한 번 더 필요해요. 브라우저가 다시 열리면 같은 계정으로 계속해 주세요.'),
+    );
   } on GptAuthError catch (e) {
     stdout.writeln('연결하지 못했어요: ${e.message}');
     exitCode = 1;

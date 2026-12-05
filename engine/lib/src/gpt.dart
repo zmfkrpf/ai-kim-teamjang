@@ -95,7 +95,10 @@ class GptAuthError implements Exception {
   final String code;
   final String message;
   final bool terminal;
-  const GptAuthError(this.code, this.message, {this.terminal = false});
+
+  /// 토큰 교환이 invalid_grant로 실패했을 때, 그 시도에서 발급된 client_id (다시 로그인할 때 쓴다)
+  final String? issuedClientId;
+  const GptAuthError(this.code, this.message, {this.terminal = false, this.issuedClientId});
   @override
   String toString() => '$message ($code)';
 }
@@ -197,10 +200,29 @@ class GptAuth {
 
   /// 브라우저 로그인. [openBrowser]가 시스템 브라우저로 인증 주소를 연다.
   /// 성공하면 세션을 저장해 돌려준다. 구독 사용 동의가 없으면 세션은 저장하되 [GptSession.planUse]가 false다.
+  ///
+  /// 토큰 교환이 invalid_grant로 실패하면 공식 안내대로 그 code는 버리고,
+  /// 그 시도에서 발급된 client_id로 로그인을 한 번 더 한다([onRetry]로 사용자에게 알림).
   Future<GptSession> signIn({
     required Future<void> Function(Uri url) openBrowser,
     int port = 1455,
     Duration timeout = const Duration(minutes: 5),
+    void Function()? onRetry,
+  }) async {
+    try {
+      return await _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout);
+    } on GptAuthError catch (e) {
+      if (e.code != 'invalid_grant' || e.issuedClientId == null) rethrow;
+      vault.write('gpt_client_id', e.issuedClientId!);
+      onRetry?.call();
+      return _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout);
+    }
+  }
+
+  Future<GptSession> _signInOnce({
+    required Future<void> Function(Uri url) openBrowser,
+    required int port,
+    required Duration timeout,
   }) async {
     HttpServer server;
     try {
@@ -284,7 +306,8 @@ class GptAuth {
       'resource': resource,
     });
     if (status != 200) {
-      throw GptAuthError('${j['error'] ?? status}', '토큰 교환 실패: ${j['error_description'] ?? j['error'] ?? status}');
+      throw GptAuthError('${j['error'] ?? status}', '토큰 교환 실패: ${j['error_description'] ?? j['error'] ?? status}',
+          issuedClientId: clientId);
     }
     final idToken = '${j['id_token'] ?? ''}';
     final claims = await verifyIdToken(idToken, clientId: clientId, nonce: nonce);
