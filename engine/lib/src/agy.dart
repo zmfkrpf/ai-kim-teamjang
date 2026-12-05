@@ -42,6 +42,12 @@ class AgySetup {
         if (f.existsSync()) return f.path;
       }
     }
+    // 공식 설치 스크립트의 기본 위치 (PATH가 아직 갱신되지 않은 창 대비)
+    final local = env['LOCALAPPDATA'];
+    if (Platform.isWindows && local != null) {
+      final f = File('$local${_sep}agy${_sep}bin${_sep}agy.exe');
+      if (f.existsSync()) return f.path;
+    }
     return null;
   }
 
