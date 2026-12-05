@@ -107,4 +107,47 @@ void main() {
     expect(r2, isA<Failed>());
     expect(calls.length, 1); // 5초 기다리면 마감을 넘기므로 재시도하지 않음
   });
+
+  test('연결이 늦게 열려 그 사이 마감되면 회의 내용을 보내지 않는다 (GPT 검토 2)', () async {
+    status = (m) => 200;
+    final slow = _SlowOpen(client, const Duration(milliseconds: 400));
+    final a = GeminiAdapter(key: () => 'local-test-only', http: slow, model: 'gemini-4-hydrogen');
+    final r = await a.perform(task(const Duration(milliseconds: 150)));
+    expect(r, isA<Failed>());
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(calls, isEmpty);
+  });
+
+  test('정상 답에는 실제로 답한 모델 이름이 붙는다', () async {
+    status = (m) => 200;
+    final r = await adapter().perform(task(const Duration(seconds: 5)));
+    expect((r as Spoke).model, 'gemini-4-hydrogen');
+  });
+
+  test('무료 등급 확인 기록이 없는 키(구버전 등록)는 회의에 쓰지 않는다 (GPT 검토 3)', () {
+    final dir = Directory.systemTemp.createTempSync('kim-vault');
+    final v = Vault(KimPaths(dir));
+    v.write('gemini_key', 'old-key');
+    expect(geminiKeyUsable(v), isFalse);
+    v.write('gemini_free_confirmed', '2026-12-05T00:00:00');
+    expect(geminiKeyUsable(v), isTrue);
+    dir.deleteSync(recursive: true);
+  });
+}
+
+/// 연결(openUrl)이 늦게 열리는 공급자
+class _SlowOpen implements HttpClient {
+  final HttpClient inner;
+  final Duration delay;
+  _SlowOpen(this.inner, this.delay);
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    await Future<void>.delayed(delay);
+    return inner.openUrl(method, url);
+  }
+
+  @override
+  void close({bool force = false}) => inner.close(force: force);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

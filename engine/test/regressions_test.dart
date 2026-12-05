@@ -190,4 +190,57 @@ void main() {
     expect(engine.meeting.entries.where((x) => x.kind == EntryKind.interjection).length, 1);
     expect(speeches(engine), ['C1', 'Gemini 계산', 'C2 청소비 반영', 'Gemini 계산']);
   });
+
+  test('연결이 없는 Gemini 차례를 Claude가 대신 써도 Gemini 발언으로 기록되지 않는다 (GPT 검토 1)', () async {
+    Adapter? live;
+    final members = [Member(id: 'claude', name: 'Claude', mode: MemberMode.host), Member(id: 'gemini', name: 'Gemini')];
+    final engine = makeEngine({
+      'claude': const HostSeat(),
+      'gemini': LazyAdapter(() => live, '재연결 시험'),
+    }, rounds: 1, members: members);
+    await engine.runUntilBlocked();
+    final c1 = engine.currentTurn!;
+    engine.submitHostTurn(meetingId: 'm1', turnId: c1.id, attemptId: c1.attemptId!, text: 'Claude 의견');
+    await engine.runUntilBlocked();
+
+    final g = engine.currentTurn!;
+    expect(g.memberId, 'gemini');
+    expect(g.status, TurnStatus.ready); // 아무것도 보내지 않았고 Claude에게 넘기지도 않았다
+    expect(engine.meeting.status, MeetingStatus.needsAttention);
+    expect(engine.meeting.entries.last.text, contains('재연결 필요'));
+    expect(engine.submitHostTurn(meetingId: 'm1', turnId: g.id, attemptId: g.attemptId ?? 'x', text: 'Claude가 쓴 가짜 Gemini 발언'),
+        SubmitOutcome.outOfTurn);
+
+    // 연결하고 이어 가면 실제 Gemini 답만 Gemini 이름으로 기록된다
+    live = FakeAdapter('Gemini');
+    engine.resume();
+    await engine.runUntilBlocked();
+    final gs = engine.meeting.entries.where((e) => e.kind == EntryKind.speech && e.memberId == 'gemini').map((e) => e.text).toList();
+    expect(gs, ['Gemini 1라운드 의견']);
+  });
+
+  test('호스트가 아닌 팀원의 차례가 대기 상태가 되어도 호스트는 제출할 수 없다', () async {
+    final members = [Member(id: 'claude', name: 'Claude', mode: MemberMode.host), Member(id: 'gemini', name: 'Gemini')];
+    // 예전 버그 재현: 연결이 없는 Gemini 자리에 HostSeat가 들어간 경우
+    final engine = makeEngine({'claude': const HostSeat(), 'gemini': const HostSeat()}, rounds: 1, members: members);
+    await engine.runUntilBlocked();
+    final c1 = engine.currentTurn!;
+    engine.submitHostTurn(meetingId: 'm1', turnId: c1.id, attemptId: c1.attemptId!, text: 'Claude 의견');
+    await engine.runUntilBlocked();
+    expect(engine.meeting.status, MeetingStatus.needsAttention);
+    expect(engine.currentTurn!.status, isNot(TurnStatus.waitingHost));
+    expect(engine.meeting.entries.where((e) => e.memberId == 'gemini' && e.kind == EntryKind.speech), isEmpty);
+  });
+
+  test('실제로 답한 Gemini 모델을 회의록에 남기고, 바뀌면 다시 알린다 (Gemini 검토 4)', () async {
+    var call = 0;
+    final engine = makeEngine({
+      'gemini': ReviewAdapter((task) async => Spoke('답 ${++call}', model: call == 1 ? 'gemini-4-hydrogen' : 'gemini-3.8-flash')),
+    }, rounds: 3);
+    await engine.runUntilBlocked();
+    final notes = engine.meeting.entries.where((e) => e.kind == EntryKind.notice).map((e) => e.text).toList();
+    expect(notes, contains('gemini 응답 모델: gemini-4-hydrogen'));
+    expect(notes.where((n) => n.contains('gemini-4-hydrogen에서 gemini-3.8-flash')).length, 1);
+    expect(engine.meeting.turns.first.model, 'gemini-4-hydrogen');
+  });
 }

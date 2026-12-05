@@ -282,7 +282,7 @@ class McpConnector {
             structured: structured);
       case 'needsAttention':
         return _text(
-            '$prefix[확인 필요] 사용자 확인이 필요한 상태예요. 아래 내용을 사용자에게 알리고 멈추세요. '
+            '$prefix[확인 필요] 사용자 확인이 필요한 상태예요. 아래 내용을 사용자에게 알리고 멈추세요. 다른 AI의 발언을 대신 작성하지 마세요. '
             '사용자가 이어 가자고 하면 resume_meeting(meeting_id="$id")을 호출하세요.\n\n${_lastNotice(v)}',
             structured: structured);
       default:

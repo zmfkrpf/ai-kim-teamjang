@@ -89,9 +89,16 @@ class EngineServer {
     }
   }
 
+  /// 호스트만 HostSeat를 받는다. 다른 팀원은 연결이 없을 때 HostSeat로 바꾸지 않고(발언자 오기록 방지)
+  /// 매번 연결을 다시 확인하는 LazyAdapter로 감싼다.
   Map<String, Adapter> _adapters(Map<String, String> kinds) => {
-        for (final e in kinds.entries) e.key: (e.value == 'host' ? const HostSeat() : adapterFor(e.value, e.key)) ?? const HostSeat()
+        for (final e in kinds.entries)
+          e.key: e.value == 'host' ? const HostSeat() : LazyAdapter(() => adapterFor(e.value, e.key), _notReady(e.value)),
       };
+
+  static String _notReady(String kind) => kind == 'gemini'
+      ? 'Gemini 무료 키가 없거나 무료 등급 확인이 안 됐어요 (명령창에서 kimteam.exe set-gemini-key)'
+      : '$kind 연결이 준비되지 않았어요';
 
   /// 회의를 멈출 때까지 진행시킨다. 이미 진행 중이면 끝난 뒤 한 번 더 돈다.
   void _kick(String id) {
@@ -194,7 +201,7 @@ class EngineServer {
       final id = '$kind:${members.length + 1}';
       members.add(Member(id: id, name: '${x['name'] ?? kind}', mode: kind == 'host' ? MemberMode.host : MemberMode.auto));
       kinds[id] = kind;
-      if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요. 명령창에서 kimteam.exe set-gemini-key 로 무료 키를 먼저 등록해 주세요.');
+      if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요. ${_notReady(kind)}');
     }
     final id = 'm${now().millisecondsSinceEpoch.toRadixString(36)}${Random().nextInt(1296).toRadixString(36)}';
     final meeting = Meeting(id: id, agenda: agenda, order: [for (final m in members) m.id], rounds: rounds);

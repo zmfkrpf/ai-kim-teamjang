@@ -16,6 +16,23 @@ class HostSeat implements Adapter {
   Future<TurnResult> perform(TurnTask task) async => const WaitForHost();
 }
 
+/// 연결 상태를 매번 다시 확인하는 어댑터. 키 등록·무료 등급 확인 전에는 [ready]가 false이고,
+/// 엔진은 그 팀원의 차례를 보내지 않고 회의를 '확인 필요'로 멈춘다.
+class LazyAdapter implements Adapter {
+  final Adapter? Function() resolve;
+  final String reason;
+  LazyAdapter(this.resolve, this.reason);
+
+  bool get ready => resolve() != null;
+
+  @override
+  Future<TurnResult> perform(TurnTask task) async {
+    final a = resolve();
+    if (a == null) return Unavailable(reason);
+    return a.perform(task);
+  }
+}
+
 /// 회의 진행 규칙. 화면과 분리된 상태 머신이며, 모든 변경은 저장소에 한 트랜잭션씩 확정된다.
 ///
 /// 규칙
@@ -211,6 +228,14 @@ class TurnEngine {
     if (t.status != TurnStatus.ready) return false; // 실행 중·호스트 대기·확인 필요
 
     final member = members[t.memberId]!;
+    // 연결이 준비되지 않은 팀원: 차례를 선점하지 않고 회의를 멈춘다 (다른 팀원이 대신 쓰지 못하게)
+    final adapter = adapters[member.id];
+    if (member.mode != MemberMode.host && (adapter == null || (adapter is LazyAdapter && !adapter.ready))) {
+      final why = adapter is LazyAdapter ? adapter.reason : '연결 정보 없음';
+      final waiting = t;
+      _atomic(() => _needsReconnect(waiting, member, why));
+      return false;
+    }
     if (member.isPausedAt(now())) {
       final skip = t;
       _atomic(() {
@@ -269,6 +294,17 @@ class TurnEngine {
     return true;
   }
 
+  /// 연결이 필요한 팀원 때문에 멈춤. 차례는 다시 보낼 수 있는 상태로 되돌린다(아무것도 보내지 않았으므로).
+  void _needsReconnect(Turn t, Member m, String why) {
+    t
+      ..status = TurnStatus.ready
+      ..attemptId = null
+      ..prompt = null;
+    meeting.status = MeetingStatus.needsAttention;
+    _add(EntryKind.notice, '${m.name} 재연결 필요: $why. 다른 팀원이 대신 발언하지 않아요. 연결한 뒤 회의를 이어 가세요.', memberId: m.id);
+    _commit('needs_reconnect', turns: [t], turnId: t.id);
+  }
+
   void _waitHost(Turn t) {
     t.status = TurnStatus.waitingHost;
     meeting.status = MeetingStatus.waitingHost;
@@ -277,10 +313,26 @@ class TurnEngine {
 
   void _apply(Turn t, Member m, TurnResult r) {
     switch (r) {
-      case Spoke(:final text):
+      case Spoke(:final text, :final model):
+        if (model != null) {
+          final prev = meeting.turns.lastWhere((x) => x.memberId == m.id && x.model != null && x.id != t.id,
+              orElse: () => Turn(id: 0, meetingId: '', round: 0, memberId: '', kind: TurnKind.speech));
+          t.model = model;
+          if (prev.model != model) {
+            _add(EntryKind.notice, prev.model == null ? '${m.name} 응답 모델: $model' : '${m.name} 응답 모델이 ${prev.model}에서 $model(으)로 바뀌었어요 (일시 오류로 전환)',
+                memberId: m.id);
+          }
+        }
         _accept(t, m, text);
       case WaitForHost():
-        _waitHost(t);
+        // 호스트가 아닌 팀원의 차례를 호스트에게 넘기지 않는다 (발언자 오기록 방지)
+        if (m.mode != MemberMode.host) {
+          _needsReconnect(t, m, '연결 정보 없음');
+        } else {
+          _waitHost(t);
+        }
+      case Unavailable(:final reason):
+        _needsReconnect(t, m, reason);
       case LimitHit(:final resetAt, :final detail):
         m.paused = true;
         m.resetAt = resetAt;
@@ -332,6 +384,8 @@ class TurnEngine {
     if (meetingId != meeting.id) return SubmitOutcome.outOfTurn;
     final t = meeting.turns.where((x) => x.id == turnId).firstOrNull;
     if (t == null || t.attemptId != attemptId) return SubmitOutcome.outOfTurn;
+    // 호스트는 자기 차례만 제출할 수 있다
+    if (members[t.memberId]?.mode != MemberMode.host) return SubmitOutcome.outOfTurn;
     // 발언을 쓰는 동안 사용자 지시가 들어와 차례를 새로 냈다면, 새 지시로 다시 쓰게 한다
     if (t.status == TurnStatus.superseded && t.result == null) return SubmitOutcome.needsRewrite;
     if (t.status == TurnStatus.done || t.status == TurnStatus.superseded) {

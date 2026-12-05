@@ -4,9 +4,14 @@ import 'dart:io';
 
 import 'model.dart';
 import 'turn_engine.dart';
+import 'vault.dart';
 
 /// Gemini 무료 키 어댑터. 결제 계정이 없는 무료 키라 구조적으로 과금되지 않는다.
 /// 무료 키로 보낸 내용은 구글의 모델 개선에 쓰일 수 있으므로 회의 시작 전에 알린다.
+/// 회의에 쓸 수 있는 Gemini 키가 있는지: 키가 있고, 사용자가 무료 등급·결제 미연결을 확인했어야 한다.
+/// 구버전에서 확인 없이 등록한 키는 확인 전까지 생성 요청에 쓰지 않는다.
+bool geminiKeyUsable(Vault vault) => vault.has('gemini_key') && vault.has('gemini_free_confirmed');
+
 class GeminiAdapter implements Adapter {
   static const dataUseNotice = '이 회의에는 무료 Gemini 키 팀원이 있어요. 무료 키로 보낸 회의 내용은 구글의 모델 개선에 쓰일 수 있으니 '
       '기밀·개인정보는 넣지 마세요.';
@@ -41,8 +46,13 @@ class GeminiAdapter implements Adapter {
 
   static const _base = 'https://generativelanguage.googleapis.com/v1beta';
 
-  Future<(int, Map<String, dynamic>)> _send(String method, String path, [Map<String, dynamic>? body]) async {
+  Future<(int, Map<String, dynamic>)> _send(String method, String path, [Map<String, dynamic>? body, TurnTask? task]) async {
     final req = await _http.openUrl(method, Uri.parse('$_base$path'));
+    // 연결이 늦게 열려 그 사이 차례가 마감·취소됐다면 회의 내용을 보내지 않고 끊는다
+    if (task != null && task.expired) {
+      req.abort(const _Late());
+      throw const _Late();
+    }
     req.headers.set('x-goog-api-key', key());
     if (body != null) {
       req.headers.contentType = ContentType.json;
@@ -142,7 +152,9 @@ class GeminiAdapter implements Adapter {
               ]
             }
           ],
-        });
+        }, task);
+      } on _Late {
+        return late;
       } on IOException catch (e) {
         (code, j) = (503, {'raw': '네트워크 오류: $e'});
       }
@@ -150,7 +162,7 @@ class GeminiAdapter implements Adapter {
         final parts = (j['candidates'] as List?)?.firstOrNull?['content']?['parts'] as List? ?? const [];
         final text = parts.map((p) => p['text'] ?? '').join().trim();
         if (text.isEmpty) return const Failed('Gemini가 빈 답을 보냈어요');
-        return Spoke(text);
+        return Spoke(text, model: model);
       }
       if (code == 429) {
         final c = classify429(j);
@@ -186,4 +198,8 @@ class GeminiAdapter implements Adapter {
     }
     return Failed('Gemini 요청 실패 ($lastError)');
   }
+}
+
+class _Late implements Exception {
+  const _Late();
 }

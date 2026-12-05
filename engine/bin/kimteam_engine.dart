@@ -63,7 +63,8 @@ Future<void> serve(KimPaths paths) async {
     // CI 점검 전용: 실제 공급자 없이 성공 경로를 확인한다
     if (kind == 'gemini' && Platform.environment['KIMTEAM_FAKE_GEMINI'] == '1') return _FakeGemini();
     if (kind == 'gemini') {
-      if (!vault.has('gemini_key')) return null;
+      // 무료 등급·결제 미연결을 사용자가 확인한 키만 쓴다 (구버전에서 등록한 키 포함)
+      if (!geminiKeyUsable(vault)) return null;
       return geminiByMember.putIfAbsent(memberId, () => _Delayed(GeminiAdapter(key: () => vault.read('gemini_key')!), paths));
     }
     return null;
@@ -108,7 +109,9 @@ Future<void> serve(KimPaths paths) async {
 }
 
 Future<void> setGeminiKey(KimPaths paths) async {
+  final existing = Vault(paths).has('gemini_key');
   stdout.writeln('Gemini 무료 키를 붙여넣고 Enter를 누르세요 (화면에는 보이지 않아요).');
+  if (existing) stdout.writeln('이미 등록된 키를 그대로 쓰고 무료 등급 확인만 하려면 아무것도 입력하지 말고 Enter를 누르세요.');
   stdout.writeln('키 발급: https://aistudio.google.com/apikey  ※ 결제 정보는 넣지 마세요.');
   String? key;
   try {
@@ -120,6 +123,7 @@ Future<void> setGeminiKey(KimPaths paths) async {
     } catch (_) {}
   }
   stdout.writeln();
+  if ((key == null || key.isEmpty) && existing) key = Vault(paths).read('gemini_key');
   if (key == null || key.isEmpty) {
     stdout.writeln('키가 비어 있어요.');
     exitCode = 1;
@@ -154,7 +158,9 @@ Future<void> setGeminiKey(KimPaths paths) async {
 
 Future<void> status(KimPaths paths) async {
   stdout.writeln('데이터 폴더: ${paths.root.path}');
-  stdout.writeln('Gemini 키: ${Vault(paths).has('gemini_key') ? '등록됨 (무료 등급 사용자 확인 ${Vault(paths).read('gemini_free_confirmed') ?? '-'})' : '없음'}');
+  final v = Vault(paths);
+  final confirmed = v.read('gemini_free_confirmed');
+  stdout.writeln('Gemini 키: ${!v.has('gemini_key') ? '없음' : confirmed != null ? '등록됨 (무료 등급 사용자 확인 $confirmed)' : '등록됨, 무료 등급 확인 안 됨 → 회의에 쓰지 않아요. kimteam.exe set-gemini-key 에서 Enter로 확인해 주세요'}');
   final c = await EngineClient.connect(paths, clientId: 'status');
   stdout.writeln('엔진: ${c == null ? '꺼져 있음' : '실행 중 (포트 ${c.port})'}');
   c?.close();

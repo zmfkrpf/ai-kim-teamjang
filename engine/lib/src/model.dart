@@ -148,6 +148,9 @@ class Turn {
   /// 저장된 답 또는 오류 사유
   String? result;
 
+  /// 실제로 답한 공급자 모델
+  String? model;
+
   Turn({
     required this.id,
     required this.meetingId,
@@ -159,6 +162,7 @@ class Turn {
     this.prompt,
     this.versionAtDispatch,
     this.result,
+    this.model,
   });
 
   bool get finished => const {TurnStatus.done, TurnStatus.superseded, TurnStatus.skipped, TurnStatus.failed}.contains(status);
@@ -174,6 +178,7 @@ class Turn {
         'prompt': prompt,
         'versionAtDispatch': versionAtDispatch,
         'result': result,
+        if (model != null) 'model': model,
       };
 
   factory Turn.fromJson(Map<String, dynamic> j) => Turn(
@@ -187,6 +192,7 @@ class Turn {
         prompt: j['prompt'],
         versionAtDispatch: j['versionAtDispatch'],
         result: j['result'],
+        model: j['model'],
       );
 }
 
@@ -324,7 +330,16 @@ sealed class TurnResult {
 
 class Spoke extends TurnResult {
   final String text;
-  const Spoke(this.text);
+
+  /// 실제로 답한 공급자 모델 (알 수 있을 때만)
+  final String? model;
+  const Spoke(this.text, {this.model});
+}
+
+/// 공급자 연결이 준비되지 않음 (키 없음, 무료 등급 미확인 등). 다른 팀원이 대신 발언하지 않고 회의를 멈춘다.
+class Unavailable extends TurnResult {
+  final String reason;
+  const Unavailable(this.reason);
 }
 
 /// 한도 도달. 결제 수단으로 넘어가지 않고 멈춘다.
