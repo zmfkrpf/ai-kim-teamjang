@@ -115,6 +115,25 @@ void main() {
     expect(text(r), contains('팀장님(사용자): 단가 기준으로 다시 봐'));
   });
 
+  test('GPT가 연결돼 있으면 Claude 회의에 GPT도 들어가고, 아무도 없으면 대신 쓰지 말라며 멈춘다', () async {
+    server = EngineServer(store: SqliteStore.memory(), adapterFor: (kind, id) => FakeAdapter(kind == 'gpt' ? 'GPT' : 'Gemini'));
+    await server.start();
+    client = EngineClient(port: server.port, token: server.token, clientId: 'gpt-ready');
+    final r = await mcp().call('start_meeting', {'agenda': '세 AI 회의', 'rounds': 1});
+    final id = (r['structuredContent'] as Map)['meeting_id'];
+    final v = await client.get('/meetings/$id');
+    expect([for (final m in v['members']) m['kind']], ['host', 'gpt', 'gemini']);
+    client.close();
+    await server.close();
+
+    server = EngineServer(store: SqliteStore.memory(), adapterFor: (kind, id) => null);
+    await server.start();
+    client = EngineClient(port: server.port, token: server.token, clientId: 'none-ready');
+    final none = await mcp().call('start_meeting', {'agenda': '혼자 회의'});
+    expect(none['isError'], isTrue);
+    expect(text(none), contains('대신 쓰지 마세요'));
+  });
+
   test('MCP 초기화와 도구 목록', () async {
     await boot();
     final m = mcp();
