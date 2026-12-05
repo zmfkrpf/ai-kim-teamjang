@@ -261,6 +261,9 @@ Future<void> startMeeting(KimPaths paths, List<String> rest) async {
     ],
     'notices': [GptAdapter.usageNotice, if (gemini) GeminiAdapter.dataUseNotice],
   });
+  try {
+    await c.post('/bye');
+  } catch (_) {}
   c.close();
   stdout.writeln('회의를 시작했어요: ${v['id']} (GPT${gemini ? ' + Gemini' : ''}, $rounds라운드)');
   await watch(paths, '${v['id']}');

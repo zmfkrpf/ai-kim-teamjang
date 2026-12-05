@@ -249,4 +249,19 @@ void main() {
     expect(engine.meeting.turns[0].requestedModel, 'gemini-4-hydrogen');
     expect(engine.meeting.turns[1].model, '미확인');
   });
+
+  test('운영 안내·응답 모델 알림은 AI 지시문에 넣지 않고, 팀원 오류 알림은 넣는다 (실기 M2-1)', () async {
+    final gpt = FakeAdapter('GPT');
+    var calls = 0;
+    final engine = makeEngine({
+      'gpt': gpt,
+      'gemini': ReviewAdapter((task) async => ++calls == 1 ? const Spoke('G1', model: 'm', modelVersion: 'm-1') : const Failed('응답 시간 초과')),
+    }, rounds: 2);
+    engine.addNotice('무료 키로 보낸 회의 내용은 기밀·개인정보는 넣지 마세요');
+    await engine.runUntilBlocked();
+    final last = gpt.tasks.last.instructions; // 결론 과업
+    expect(last, isNot(contains('기밀·개인정보')));
+    expect(last, isNot(contains('응답 모델')));
+    expect(last, contains('응답 시간 초과'));
+  });
 }

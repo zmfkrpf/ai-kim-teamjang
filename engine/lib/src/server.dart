@@ -57,6 +57,7 @@ class EngineServer {
   Future<void> start({int port = 0}) async {
     _started = now();
     _lastContact = null;
+    _events.stream.listen(_logEvent);
     _restoreAll();
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
     _server!.listen(_handle);
@@ -70,6 +71,18 @@ class EngineServer {
   }
 
   // ───────────── 회의 관리 ─────────────
+
+  /// 진단용: 차례 실패·한도·재연결·확인 필요·완료를 engine.log에 남긴다 (회의 내용·토큰은 쓰지 않음)
+  void _logEvent(EngineEvent ev) {
+    const watched = {'turn_failed', 'limit_hit', 'needs_reconnect', 'needs_review', 'meeting_done', 'conclusion_superseded', 'meeting_paused'};
+    if (!watched.contains(ev.kind)) return;
+    final m = _engines[ev.meetingId]?.meeting;
+    final t = m?.turns.where((x) => x.id == ev.turnId).firstOrNull;
+    final note = m?.entries.lastWhere((e) => e.kind == EntryKind.notice, orElse: () => Entry(kind: EntryKind.notice, text: '', round: 0, at: DateTime.now()));
+    final who = t == null ? '' : ' ${t.memberId} ${t.round}라운드';
+    final detail = ev.kind == 'meeting_done' ? '' : ' · ${note?.text ?? ''}';
+    log?.call('회의 ${ev.meetingId}$who: ${ev.kind}$detail');
+  }
 
   void _restoreAll() {
     for (final id in store.meetingIds()) {

@@ -304,6 +304,9 @@ class TurnTask {
       ..writeln('지금까지의 회의록:');
     for (final e in meeting.entries) {
       if (e.kind == EntryKind.agenda || e.kind == EntryKind.draftConclusion) continue;
+      // 사용자용 운영 안내(데이터 활용·구독 사용 안내, 응답 모델 기록)는 AI에게 넘기지 않는다.
+      // 팀원별 오류·건너뜀 같은 진행 알림만 넘겨 결론에 반영하게 한다.
+      if (e.kind == EntryKind.notice && (e.memberId == null || e.text.contains('응답 모델'))) continue;
       final who = switch (e.kind) {
         EntryKind.interjection => '팀장님(사용자)',
         EntryKind.notice => '알림',
