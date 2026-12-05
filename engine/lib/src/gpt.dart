@@ -719,7 +719,11 @@ class GptAdapter implements Adapter {
     // 그때 끊으면 공급자가 처리했는지 알 수 없으므로 '확인 필요'로 돌려주고 늦은 답은 채택하지 않는다.
     HttpClientResponse? got;
     Object? sendError;
-    req.close().then((r) => got = r, onError: (Object e) => sendError = e);
+    unawaited(req.close().then<void>((r) {
+      got = r;
+    }, onError: (Object e) {
+      sendError = e;
+    }));
     while (got == null && sendError == null) {
       if (task.expired) {
         req.abort();
