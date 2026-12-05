@@ -22,9 +22,12 @@ Future<void> main(List<String> args) async {
     case 'connect-gpt':
       await connectGpt(paths);
     case 'disconnect-gpt':
-      GptAuth(vault: Vault(paths)).forget();
-      stdout.writeln('이 PC의 ChatGPT 연결 정보를 지웠어요.');
-      stdout.writeln('ChatGPT 쪽 연결까지 끊으려면 ChatGPT 설정 > 보안 > 로그인 연결에서 AI김팀장을 해제하세요.');
+      final auth = GptAuth(vault: Vault(paths));
+      final revoked = await auth.revoke();
+      auth.forget();
+      stdout.writeln('이 PC의 ChatGPT 로그인 정보와 앱 한도 확인을 지웠어요. 진행 중인 GPT 요청도 곧 멈춰요.');
+      stdout.writeln(revoked ? 'ChatGPT 쪽 로그인 세션도 폐기했어요.' : 'ChatGPT 쪽 세션 폐기는 확인되지 않았어요. 필요하면 ChatGPT 설정 > 보안 > 로그인 연결에서 해제하세요.');
+      stdout.writeln('같은 계정으로 다시 연결하면 기존 등록을 그대로 써서 앱 한도 목록에 새 항목이 생기지 않아요.');
     case 'meeting':
       await startMeeting(paths, args.skip(1).toList());
     case 'status':
@@ -118,6 +121,9 @@ Future<void> serve(KimPaths paths) async {
     ..writeAsStringSync(jsonEncode({'port': server.port, 'token': server.token, 'pid': pid, 'version': version}), flush: true);
   tmp.renameSync(info.path);
   _log(paths, '엔진 시작 v$version (포트 ${server.port}, pid $pid)');
+  for (final w in devWarnings(paths)) {
+    _log(paths, w);
+  }
 
   ProcessSignal.sigint.watch().listen((_) => shutdown());
   if (!Platform.isWindows) ProcessSignal.sigterm.watch().listen((_) => shutdown());
@@ -179,9 +185,30 @@ Future<void> connectGpt(KimPaths paths) async {
   final auth = GptAuth(vault: Vault(paths));
   stdout.writeln('ChatGPT 구독 연결을 시작해요. 브라우저가 열리면 로그인하고, "구독 사용"에 동의해 주세요.');
   stdout.writeln('※ ChatGPT Plus·Pro 요금제 사용량을 씁니다. 김팀장은 API 키나 추가 결제를 쓰지 않아요.');
+  // 저장된 계정 등록이 있으면 고르게 한다 (같은 계정은 재사용해 앱 한도 목록에 새 항목이 생기지 않게)
+  String? chosen;
+  var newAccount = false;
+  final saved = auth.accounts;
+  if (saved.isNotEmpty) {
+    stdout.writeln('이 PC에 저장된 ChatGPT 계정:');
+    for (var i = 0; i < saved.length; i++) {
+      stdout.writeln('  ${i + 1}) ${saved[i]['email']}');
+    }
+    stdout.writeln('  ${saved.length + 1}) 다른 계정 추가');
+    stdout.write('번호를 입력하세요 (Enter = 1): ');
+    final pick = int.tryParse((stdin.readLineSync() ?? '').trim()) ?? 1;
+    if (pick >= 1 && pick <= saved.length) {
+      chosen = '${saved[pick - 1]['clientId']}';
+      stdout.writeln('브라우저에서 ${saved[pick - 1]['email']} 계정으로 로그인해 주세요.');
+    } else {
+      newAccount = true;
+    }
+  }
   GptSession s;
   try {
     s = await auth.signIn(
+      clientId: chosen,
+      newAccount: newAccount,
       openBrowser: _openBrowser,
       onRetry: () => stdout.writeln('\n로그인 확인이 한 번 더 필요해요. 브라우저가 다시 열리면 같은 계정으로 계속해 주세요.'),
     );
@@ -207,15 +234,17 @@ Future<void> connectGpt(KimPaths paths) async {
   stdout.writeln('   https://chatgpt.com 에서 설정 > 사용량(Usage) > 앱 한도(App limits)를 열고');
   stdout.writeln('   목록의 "${GptAuth.appName}"을 100% 미만(예: 90%)으로 저장하세요.');
   stdout.writeln('   100% 미만이면 한도를 다 써도 크레딧(추가 결제)을 쓰지 않아요.');
-  stdout.write('   AI김팀장이 목록에 보이고, 100% 미만으로 저장했나요? (y/N): ');
-  final yes = (stdin.readLineSync() ?? '').trim().toLowerCase();
-  final ok = yes == 'y' || yes == 'yes' || yes == '네' || yes == 'ㅇ';
-  auth.confirmLimit(ok);
-  if (!ok) {
-    stdout.writeln('   확인 전에는 GPT 팀원이 요청을 보내지 않아요. 설정한 뒤 connect-gpt 를 다시 실행해 주세요.');
+  stdout.writeln('   같은 워크스페이스에 AI김팀장 항목이 여러 개 보이면, 어느 것이 지금 연결인지 구별하기 어려우니 모두 같은 값으로 저장하세요.');
+  stdout.writeln('   ※ "한도 도달 후 다른 앱에서 크레딧 사용 허용"은 다른 앱에도 함께 적용되는 계정 전체 설정이에요. 꺼 두세요.');
+  stdout.writeln('   ※ 김팀장은 ChatGPT 설정을 읽을 수 없어요. 100% 미만 유지와 크레딧 허용 해제는 계정 설정에 의존해요.');
+  stdout.write('   AI김팀장에 저장한 %를 숫자로 입력하세요 (예: 90): ');
+  final pct = int.tryParse((stdin.readLineSync() ?? '').replaceAll('%', '').trim()) ?? 0;
+  if (!auth.confirmLimitPercent(pct)) {
+    stdout.writeln('   1~99 사이로 저장한 경우에만 GPT 팀원이 요청을 보내요. 설정한 뒤 connect-gpt 를 다시 실행해 주세요.');
     exitCode = 1;
     return;
   }
+  stdout.writeln('   앱 한도 $pct% 확인을 이 계정 등록에 기록했어요.');
   stdout.writeln();
   stdout.writeln('준비 완료! 회의 시작 예: kimteam.exe meeting "회의실 대관안 A와 B를 비교해 주세요"');
 }
@@ -276,14 +305,27 @@ Future<void> startMeeting(KimPaths paths, List<String> rest) async {
   await watch(paths, '${v['id']}');
 }
 
+/// 시험용 지연·오류 주입 파일이 켜져 있으면 경고 문구 (실기 결과가 오염되지 않게)
+List<String> devWarnings(KimPaths paths) {
+  final f = File('${paths.root.path}${Platform.pathSeparator}test-delay.txt');
+  if (!f.existsSync()) return const [];
+  final sec = int.tryParse(f.readAsStringSync().trim()) ?? 0;
+  return ['⚠ 시험용 지연 파일(test-delay.txt)이 켜져 있어요: 모든 AI 차례가 $sec초씩 늦어져요. 시험이 끝났으면 지우세요.'];
+}
+
 Future<void> status(KimPaths paths) async {
+  for (final w in devWarnings(paths)) {
+    stdout.writeln(w);
+  }
   stdout.writeln('데이터 폴더: ${paths.root.path}');
   final v = Vault(paths);
   final confirmed = v.read('gemini_free_confirmed');
   stdout.writeln('Gemini 키: ${!v.has('gemini_key') ? '없음' : confirmed != null ? '등록됨 (무료 등급 사용자 확인 $confirmed)' : '등록됨, 무료 등급 확인 안 됨 → 회의에 쓰지 않아요. kimteam.exe set-gemini-key 에서 Enter로 확인해 주세요'}');
   final g = GptAuth(vault: v).session;
+  final ga = GptAuth(vault: v);
+  final pct = ga.confirmedPercent;
   stdout.writeln('ChatGPT: ${g == null ? '연결 안 됨' : '로그인됨 (${g.email})'}'
-      '${g == null ? '' : ' · 구독 사용 동의 ${g.planUse ? '있음' : '없음'} · 앱 한도 확인 ${GptAuth(vault: v).limitConfirmed ? '됨' : '안 됨'}'}');
+      '${g == null ? '' : ' · 구독 사용 동의 ${g.planUse ? '있음' : '없음'} · 앱 한도 확인 ${ga.limitConfirmed ? '됨${pct == null ? '' : ' ($pct%)'}' : '안 됨 (connect-gpt 에서 % 입력)'}'}');
   final c = await EngineClient.connect(paths, clientId: 'status');
   stdout.writeln('엔진: ${c == null ? '꺼져 있음' : '실행 중 (포트 ${c.port})'}');
   c?.close();
@@ -341,6 +383,9 @@ Future<void> listMeetings(KimPaths paths) async {
 /// 독립 화면 대용: 회의록을 실시간으로 보여주고, 입력한 줄은 팀장님 지시로 보낸다.
 /// 실행 중에는 엔진에 '연결된 화면'으로 잡혀 Claude를 닫아도 엔진이 유지된다.
 Future<void> watch(KimPaths paths, String which) async {
+  for (final w in devWarnings(paths)) {
+    stdout.writeln(w);
+  }
   final clientId = 'watch-$pid';
   final c = await _ensureEngine(paths, clientId);
   if (c == null) {

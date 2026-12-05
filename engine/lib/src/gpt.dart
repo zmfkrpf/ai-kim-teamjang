@@ -144,7 +144,29 @@ class GptAuth {
   /// 세션 저장 (Vault는 임시 파일 → 이름 바꾸기로 원자적으로 쓴다)
   void saveSession(GptSession s) => vault.write('gpt_session', jsonEncode(s.toJson()));
 
+  /// 기본으로 쓸 발급 client_id (마지막으로 쓴 계정 등록)
   String? get savedClientId => vault.read('gpt_client_id');
+
+  /// 이 PC에 저장된 계정 등록 목록 (client_id·계정·워크스페이스·이메일). 연결 해제해도 남겨 같은 계정은 재사용한다.
+  List<Map<String, dynamic>> get accounts {
+    final raw = vault.read('gpt_accounts');
+    if (raw == null) return [];
+    try {
+      return [for (final x in jsonDecode(raw) as List) Map<String, dynamic>.from(x)];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  void _rememberAccount(GptSession s) {
+    final list = accounts.where((a) => a['clientId'] != s.clientId).toList();
+    list.insert(0, {'clientId': s.clientId, 'sub': s.sub, 'accountId': s.accountId, 'email': s.email});
+    vault.write('gpt_accounts', jsonEncode(list));
+  }
+
+  /// 세션 세대. 로그아웃·새 로그인 때 바뀌며, 그 전에 시작된 토큰 갱신 결과는 버린다.
+  int get epoch => int.tryParse(vault.read('gpt_epoch') ?? '') ?? 0;
+  void _bumpEpoch() => vault.write('gpt_epoch', '${epoch + 1}');
 
   /// 호스트마다 고정된 불투명 ID (urn:uuid). 이메일 등 개인 정보는 쓰지 않는다.
   String hostId() {
@@ -157,22 +179,44 @@ class GptAuth {
 
   // ───────────── 준비 단계 (로그인 → 구독 사용 동의 → 앱 한도 확인) ─────────────
 
+  /// 지금 세션에 묶인 한도 확인이 있는지. 예전 형식(y만 받던 기록)은 인정하지 않아 한 번 다시 확인하게 한다.
   bool get limitConfirmed {
     final s = session;
     final c = vault.read('gpt_limit_confirmed');
     if (s == null || c == null) return false;
     try {
-      return jsonDecode(c)['binding'] == s.binding;
+      final j = jsonDecode(c);
+      return j['v'] == 2 && j['binding'] == s.binding;
     } catch (_) {
       return false;
     }
   }
 
-  /// 앱 한도 100% 미만 확인을 지금 세션(client_id·계정·워크스페이스)에 묶어 기록한다. 아니오면 기존 확인도 지운다.
+  /// 확인한 앱 한도 % (모르면 null)
+  int? get confirmedPercent {
+    try {
+      return limitConfirmed ? (jsonDecode(vault.read('gpt_limit_confirmed')!)['percent'] as num?)?.toInt() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 사용자가 ChatGPT 설정에 저장한 앱 한도 %를 기록한다. 1~99만 인정하고, 그 밖이면 기존 확인도 지운다.
+  bool confirmLimitPercent(int percent) {
+    final s = session;
+    if (s == null || percent < 1 || percent >= 100) {
+      vault.delete('gpt_limit_confirmed');
+      return false;
+    }
+    vault.write('gpt_limit_confirmed', jsonEncode({'v': 2, 'binding': s.binding, 'percent': percent, 'at': now().toIso8601String()}));
+    return true;
+  }
+
+  /// 시험·내부용: 확인 기록을 남기거나 지운다 (명령창은 [confirmLimitPercent]를 쓴다)
   void confirmLimit(bool yes) {
     final s = session;
     if (yes && s != null) {
-      vault.write('gpt_limit_confirmed', jsonEncode({'binding': s.binding, 'at': now().toIso8601String()}));
+      vault.write('gpt_limit_confirmed', jsonEncode({'v': 2, 'binding': s.binding, 'at': now().toIso8601String()}));
     } else {
       vault.delete('gpt_limit_confirmed');
     }
@@ -189,11 +233,36 @@ class GptAuth {
 
   bool get ready => blocker == null;
 
-  /// 로컬 연결 정보 삭제 (호스트 ID는 유지). ChatGPT 쪽 연결 해제는 사용자가 설정에서 한다.
+  /// 로그아웃: 토큰과 한도 확인을 지우고 세대를 올린다. 계정 등록(client_id)과 호스트 ID는 남겨
+  /// 같은 계정으로 다시 연결할 때 재사용한다(새 앱 항목이 생기지 않게). 공식 폐기는 [revoke]를 먼저 부른다.
   void forget() {
+    _bumpEpoch();
     vault.delete('gpt_session');
-    vault.delete('gpt_client_id');
     vault.delete('gpt_limit_confirmed');
+  }
+
+  /// 공식 세션 폐기 (revocation_endpoint, 리프레시 토큰). 빈 200이면 성공. 실패해도 로컬 정리는 진행한다.
+  Future<bool> revoke() async {
+    final s = session;
+    if (s == null || s.refreshToken.isEmpty) return true;
+    final (cs, conf) = await _getJson(authBase.replace(path: '/.well-known/openid-configuration'));
+    final ep = cs == 200 ? conf['revocation_endpoint'] : null;
+    if (ep is! String) return false;
+    for (var i = 0; i < 3; i++) {
+      try {
+        final req = await http.postUrl(Uri.parse(ep));
+        req.headers.contentType = ContentType('application', 'x-www-form-urlencoded', charset: 'utf-8');
+        req.add(utf8.encode(Uri(queryParameters: {'token': s.refreshToken, 'token_type_hint': 'refresh_token', 'client_id': s.clientId}).query));
+        final res = await req.close();
+        await res.drain<void>();
+        if (res.statusCode == 200) return true;
+        if (res.statusCode < 500) return false;
+      } on IOException {
+        // 네트워크 오류: 잠시 뒤 다시
+      }
+      await Future<void>.delayed(Duration(milliseconds: 300 * (i + 1)));
+    }
+    return false;
   }
 
   // ───────────── 로그인 ─────────────
@@ -203,23 +272,33 @@ class GptAuth {
   ///
   /// 토큰 교환이 invalid_grant로 실패하면 공식 안내대로 그 code는 버리고,
   /// 그 시도에서 발급된 client_id로 로그인을 한 번 더 한다([onRetry]로 사용자에게 알림).
+  ///
+  /// [clientId]: 저장된 계정 등록 중 고른 것(같은 계정은 재사용). [newAccount]: 다른 계정을 새로 등록.
+  /// 둘 다 없으면 마지막으로 쓴 등록을 쓴다.
   Future<GptSession> signIn({
     required Future<void> Function(Uri url) openBrowser,
     int port = 1455,
     Duration timeout = const Duration(minutes: 5),
     void Function()? onRetry,
+    String? clientId,
+    bool newAccount = false,
   }) async {
     final previous = savedClientId;
+    final start = newAccount ? null : (clientId ?? previous);
+    final isNew = start == null;
     try {
-      return await _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout);
+      final s = await _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout, start: start);
+      lastSignInWasNewRegistration = isNew;
+      return s;
     } on GptAuthError catch (e) {
       if (e.code != 'invalid_grant' || e.issuedClientId == null) rethrow;
-      vault.write('gpt_client_id', e.issuedClientId!);
       onRetry?.call();
       try {
-        return await _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout);
+        final s = await _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout, start: e.issuedClientId);
+        lastSignInWasNewRegistration = isNew; // 재시도는 같은 등록 과정의 일부
+        return s;
       } catch (_) {
-        // 다시 시도도 실패·취소: 그 시도에서 받은 등록 정보는 버리고 이전 상태로 되돌린다
+        // 다시 시도도 실패·취소: 그 시도에서 받은 등록 정보는 쓰지 않고 이전 상태 그대로 둔다
         if (previous == null) {
           vault.delete('gpt_client_id');
         } else {
@@ -237,6 +316,7 @@ class GptAuth {
     required Future<void> Function(Uri url) openBrowser,
     required int port,
     required Duration timeout,
+    required String? start,
   }) async {
     HttpServer server;
     try {
@@ -249,7 +329,7 @@ class GptAuth {
     final challenge = _b64url(SHA256Digest().process(Uint8List.fromList(ascii.encode(verifier))));
     final state = _randomUrlSafe(32);
     final nonce = _randomUrlSafe(32);
-    final saved = savedClientId;
+    final saved = start;
     final host = hostId();
 
     final got = Completer<Map<String, String>>();
@@ -298,7 +378,6 @@ class GptAuth {
     if (code == null || code.isEmpty) throw const GptAuthError('no_code', '로그인 응답에 code가 없어요');
 
     String clientId;
-    lastSignInWasNewRegistration = saved == null;
     if (saved == null) {
       final issued = p['client_id'];
       if (issued == null || issued.isEmpty || issued == 'dynamic_agent_client') {
@@ -342,8 +421,10 @@ class GptAuth {
     );
     if (s.accessToken.isEmpty) throw const GptAuthError('no_token', '액세스 토큰을 받지 못했어요');
     // 검증이 끝난 뒤에만 저장한다 (새 로그인은 검증 전까지 기존 계정과 분리)
+    _bumpEpoch(); // 이전 세션으로 시작된 갱신 결과가 새 세션을 덮지 못하게
     vault.write('gpt_client_id', clientId);
     saveSession(s);
+    _rememberAccount(s);
     return s;
   }
 
@@ -404,6 +485,13 @@ class GptAuth {
   Future<String> _refresh() async {
     final s = session;
     if (s == null || s.refreshToken.isEmpty) throw const GptAuthError('no_session', 'ChatGPT 로그인이 필요해요', terminal: true);
+    final startEpoch = epoch;
+    // 갱신 응답을 기다리는 사이 로그아웃·계정 전환이 있었으면 결과를 버린다
+    bool superseded() {
+      final cur = session;
+      return epoch != startEpoch || cur == null || cur.clientId != s.clientId || cur.refreshToken != s.refreshToken;
+    }
+
     (int, Map<String, dynamic>) r;
     try {
       r = await _form('/api/accounts/oauth/token', {
@@ -416,6 +504,7 @@ class GptAuth {
       throw GptAuthError('network', '토큰 갱신 중 네트워크 오류: $e'); // 일시 오류: 토큰을 지우지 않는다
     }
     final (status, j) = r;
+    if (superseded()) throw const GptAuthError('superseded', '로그아웃 또는 계정 전환으로 갱신 결과를 버렸어요', terminal: true);
     if (status == 200 && j['access_token'] is String) {
       final next = s.copyWith(
         accessToken: j['access_token'],
@@ -505,6 +594,9 @@ class GptAdapter implements Adapter {
     final why = auth.blocker;
     if (why != null) return Unavailable(why);
 
+    // 이 차례를 시작할 때의 계정·워크스페이스·client_id. 보내기 직전마다 그대로인지 다시 확인한다.
+    final binding = auth.session!.binding;
+    bool allowed() => auth.blocker == null && auth.session?.binding == binding;
     String token;
     try {
       token = await auth.accessToken();
@@ -522,13 +614,18 @@ class GptAdapter implements Adapter {
     var waits = 0;
     for (var attempt = 0; attempt < 6; attempt++) {
       if (task.expired) return late;
-      final r = await _stream(task, token, use);
+      if (!allowed()) return Unavailable(auth.blocker ?? 'ChatGPT 계정·워크스페이스가 바뀌어 보내지 않았어요');
+      final r = await _stream(task, token, use, allowed);
       switch (r) {
         case _Done(:final text, :final version):
           if (text.trim().isEmpty) return const Failed('GPT가 빈 답을 보냈어요 (저장하지 않음)');
           return Spoke(text.trim(), model: use, modelVersion: version);
         case _Late():
           return late;
+        case _Blocked():
+          return Unavailable(auth.blocker ?? 'ChatGPT 계정·워크스페이스가 바뀌어 보내지 않았어요');
+        case _Uncertain(:final why):
+          return Uncertain('GPT 요청을 보낸 뒤 응답 전에 연결이 끊겼어요 ($why). 처리 여부를 알 수 없어 자동으로 다시 보내지 않아요');
         case _Incomplete(:final why):
           return Failed('GPT 응답이 완료 전에 끊겼어요 ($why, 저장하지 않음)');
         case _HttpError(:final status, :final code, :final message):
@@ -567,7 +664,7 @@ class GptAdapter implements Adapter {
     return const Failed('GPT 요청 실패 (재시도 한도)');
   }
 
-  Future<_Result> _stream(TurnTask task, String token, String use) async {
+  Future<_Result> _stream(TurnTask task, String token, String use, bool Function() allowed) async {
     HttpClientRequest req;
     try {
       req = await _http.postUrl(_api('responses'));
@@ -578,6 +675,11 @@ class GptAdapter implements Adapter {
     if (task.expired) {
       req.abort();
       return const _Late();
+    }
+    // 본문을 쓰기 직전: 연결·동의·한도 확인·계정이 그대로인지 마지막으로 확인
+    if (!allowed()) {
+      req.abort();
+      return const _Blocked();
     }
     req.headers
       ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
@@ -600,8 +702,9 @@ class GptAdapter implements Adapter {
     HttpClientResponse res;
     try {
       res = await req.close();
-    } on IOException catch (e) {
-      return _HttpError(503, 'network', '$e');
+    } catch (e) {
+      // 본문은 이미 보냈다: 공급자가 처리했는지 알 수 없으므로 재발송하지 않는다
+      return _Uncertain('$e'.split('\n').first);
     }
     if (res.statusCode != 200) {
       final (_, j) = await GptAuth._read(res);
@@ -612,9 +715,14 @@ class GptAdapter implements Adapter {
     final it = StreamIterator(res.transform(utf8.decoder).transform(const LineSplitter()));
     final text = StringBuffer();
     final data = StringBuffer();
+    var lastCheck = DateTime.now();
     try {
       while (true) {
         if (task.expired) return const _Late();
+        if (DateTime.now().difference(lastCheck) > const Duration(seconds: 1)) {
+          lastCheck = DateTime.now();
+          if (!allowed()) return const _Blocked(); // 로그아웃·확인 철회: 스트림을 끊는다
+        }
         final left = task.deadline == null ? const Duration(minutes: 3) : task.deadline!.difference(DateTime.now());
         if (left <= Duration.zero) return const _Late();
         bool more;
@@ -689,6 +797,15 @@ class _Done extends _Result {
 
 class _Late extends _Result {
   const _Late();
+}
+
+class _Blocked extends _Result {
+  const _Blocked();
+}
+
+class _Uncertain extends _Result {
+  final String why;
+  const _Uncertain(this.why);
 }
 
 class _Incomplete extends _Result {

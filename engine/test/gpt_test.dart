@@ -51,6 +51,7 @@ class MockOpenAI {
   String? lastNonce;
   String? lastChallenge;
   int tokenCount = 0;
+  final revoked = <Map<String, String>>[];
   int failExchanges = 0; // 처음 N번의 코드 교환을 invalid_grant로 거절
   int refreshCount = 0;
   String? refreshError; // 예: invalid_grant
@@ -69,7 +70,9 @@ class MockOpenAI {
       final path = req.uri.path;
       try {
         if (path == '/.well-known/openid-configuration') {
-          req.response.write(jsonEncode({'jwks_uri': '$base/jwks'}));
+          req.response.write(jsonEncode({'jwks_uri': '$base/jwks', 'revocation_endpoint': '$base/oauth/revoke'}));
+        } else if (path == '/oauth/revoke') {
+          revoked.add(Uri.splitQueryString(await utf8.decoder.bind(req).join()));
         } else if (path == '/jwks') {
           final pub = keys.publicKey;
           req.response.write(jsonEncode({
@@ -267,6 +270,44 @@ void main() {
           throwsA(isA<GptAuthError>()));
       expect(auth.savedClientId, isNull);
       expect(auth.session, isNull);
+    });
+
+    test('연결 해제 후 같은 계정으로 다시 연결하면 기존 등록을 재사용한다 (앱 항목 중복 방지)', () async {
+      await connect();
+      expect(await auth.revoke(), isTrue);
+      expect(mock.revoked.single['token_type_hint'], 'refresh_token');
+      expect(mock.revoked.single['client_id'], 'oaiapp_test1');
+      auth.forget();
+      expect(auth.session, isNull);
+      expect(auth.ready, isFalse);
+      expect(auth.accounts.single['email'], 'jeff@example.com');
+      final s = await auth.signIn(openBrowser: mock.browser, port: 0);
+      final q = mock.authorizeParams.last;
+      expect(q['client_id'], 'oaiapp_test1');
+      expect(q.containsKey('agent_name_hint'), isFalse);
+      expect(auth.lastSignInWasNewRegistration, isFalse);
+      expect(s.clientId, 'oaiapp_test1');
+      expect(auth.ready, isFalse); // 로그아웃 때 한도 확인도 지웠으므로 다시 확인
+      // 다른 계정을 추가할 때만 새로 등록한다
+      mock.issuedClient = 'oaiapp_test2';
+      mock.sub = 'user-2';
+      await auth.signIn(openBrowser: mock.browser, port: 0, newAccount: true);
+      expect(mock.authorizeParams.last['client_id'], 'dynamic_agent_client');
+      expect(auth.lastSignInWasNewRegistration, isTrue);
+      expect(auth.accounts.map((a) => a['clientId']), ['oaiapp_test2', 'oaiapp_test1']);
+    });
+
+    test('앱 한도는 저장한 %를 숫자로 받고 100 이상이면 막는다. 예전 y 기록은 다시 확인하게 한다', () async {
+      await auth.signIn(openBrowser: mock.browser, port: 0);
+      expect(auth.confirmLimitPercent(100), isFalse);
+      expect(auth.ready, isFalse);
+      expect(auth.confirmLimitPercent(0), isFalse);
+      expect(auth.confirmLimitPercent(90), isTrue);
+      expect(auth.ready, isTrue);
+      expect(auth.confirmedPercent, 90);
+      // build-22 이전 형식 기록
+      vault.write('gpt_limit_confirmed', jsonEncode({'binding': auth.session!.binding, 'at': 'old'}));
+      expect(auth.ready, isFalse);
     });
 
     test('서명이 위조된 ID 토큰이면 저장하지 않는다', () async {

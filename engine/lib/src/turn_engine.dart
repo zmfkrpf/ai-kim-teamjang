@@ -338,6 +338,8 @@ class TurnEngine {
         }
       case Unavailable(:final reason):
         _needsReconnect(t, m, reason);
+      case Uncertain():
+        _markReview([t]);
       case LimitHit(:final resetAt, :final detail):
         m.paused = true;
         m.resetAt = resetAt;

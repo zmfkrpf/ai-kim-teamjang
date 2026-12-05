@@ -29,6 +29,11 @@ Invoke-WebRequest $sqliteUrl -OutFile "$env:RUNNER_TEMP/sqlite.zip"
 Expand-Archive "$env:RUNNER_TEMP/sqlite.zip" -DestinationPath "$env:RUNNER_TEMP/sqlite" -Force
 Copy-Item "$env:RUNNER_TEMP/sqlite/sqlite3.dll" $Out -Force
 $dllHash = (Get-FileHash "$Out/sqlite3.dll" -Algorithm SHA256).Hash
+# 서명 상태 기록 (스마트 앱 컨트롤 대비 점검용, 빌드를 막지는 않음)
+foreach ($f in @("$Out/sqlite3.dll")) {
+  $sig = Get-AuthenticodeSignature $f
+  Write-Output ("SIGNATURE {0}: {1} {2}" -f (Split-Path $f -Leaf), $sig.Status, $sig.SignerCertificate.Subject)
+}
 "SQLite $sqliteVer (win-x64) from $sqliteUrl - public domain`nsqlite3.dll SHA-256 $dllHash" | Out-File "$Out/THIRD_PARTY.txt" -Encoding utf8
 Write-Output "sqlite: $sqliteUrl sha256=$dllHash"
 

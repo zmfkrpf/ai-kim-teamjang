@@ -348,6 +348,12 @@ class Spoke extends TurnResult {
   const Spoke(this.text, {this.model, this.modelVersion});
 }
 
+/// 요청을 보냈지만 응답 전에 연결이 끊겨 공급자가 처리했는지 알 수 없음. 자동으로 다시 보내지 않고 '확인 필요'로 멈춘다.
+class Uncertain extends TurnResult {
+  final String reason;
+  const Uncertain(this.reason);
+}
+
 /// 공급자 연결이 준비되지 않음 (키 없음, 무료 등급 미확인 등). 다른 팀원이 대신 발언하지 않고 회의를 멈춘다.
 class Unavailable extends TurnResult {
   final String reason;
