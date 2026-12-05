@@ -4,6 +4,7 @@ library;
 export 'src/board_html.dart';
 export 'src/client.dart';
 export 'src/gemini.dart';
+export 'src/gpt.dart';
 export 'src/mcp.dart';
 export 'src/model.dart';
 export 'src/paths.dart';

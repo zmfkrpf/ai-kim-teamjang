@@ -96,9 +96,11 @@ class EngineServer {
           e.key: e.value == 'host' ? const HostSeat() : LazyAdapter(() => adapterFor(e.value, e.key), _notReady(e.value)),
       };
 
-  static String _notReady(String kind) => kind == 'gemini'
-      ? 'Gemini 무료 키가 없거나 무료 등급 확인이 안 됐어요 (명령창에서 kimteam.exe set-gemini-key)'
-      : '$kind 연결이 준비되지 않았어요';
+  static String _notReady(String kind) => switch (kind) {
+        'gemini' => 'Gemini 무료 키가 없거나 무료 등급 확인이 안 됐어요 (명령창에서 kimteam.exe set-gemini-key)',
+        'gpt' => 'ChatGPT 연결·구독 사용 동의·앱 한도 확인 중 빠진 것이 있어요 (명령창에서 kimteam.exe connect-gpt)',
+        _ => '$kind 연결이 준비되지 않았어요',
+      };
 
   /// 회의를 멈출 때까지 진행시킨다. 이미 진행 중이면 끝난 뒤 한 번 더 돈다.
   void _kick(String id) {
@@ -282,6 +284,9 @@ class EngineServer {
       switch ((req.method, seg)) {
         case ('GET', ['health']):
           out = {'ok': true, 'pid': pid};
+        case ('GET', ['readiness']):
+          // 어떤 AI 팀원을 지금 회의에 넣을 수 있는지 (모델 호출 없이 연결 정보만 확인)
+          out = {for (final k in const ['gpt', 'gemini']) k: adapterFor(k, '$k:probe') != null};
         case ('POST', ['hello']):
           out = {'ok': true};
         case ('POST', ['bye']):

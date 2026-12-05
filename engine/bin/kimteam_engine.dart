@@ -2,7 +2,7 @@
 //
 // 같은 프로그램을 두 이름으로 배포한다.
 //   kimteam-engine.exe   창 없이 도는 엔진 (윈도우 GUI 서브시스템으로 표시만 바꿈)
-//   kimteam.exe          명령창용: set-gemini-key(키 등록), status(상태 확인)
+//   kimteam.exe          명령창용: set-gemini-key, connect-gpt, status, meeting, watch
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -19,6 +19,14 @@ Future<void> main(List<String> args) async {
       await serve(paths);
     case 'set-gemini-key':
       await setGeminiKey(paths);
+    case 'connect-gpt':
+      await connectGpt(paths);
+    case 'disconnect-gpt':
+      GptAuth(vault: Vault(paths)).forget();
+      stdout.writeln('이 PC의 ChatGPT 연결 정보를 지웠어요.');
+      stdout.writeln('ChatGPT 쪽 연결까지 끊으려면 ChatGPT 설정 > 보안 > 로그인 연결에서 AI김팀장을 해제하세요.');
+    case 'meeting':
+      await startMeeting(paths, args.skip(1).toList());
     case 'status':
       await status(paths);
     case 'list':
@@ -33,7 +41,7 @@ Future<void> main(List<String> args) async {
       stdout.writeln(ok ? 'SELFTEST OK' : 'SELFTEST FAIL');
       if (!ok) exitCode = 1;
     default:
-      stdout.writeln('사용법: kimteam.exe [set-gemini-key | status | list | watch [회의ID]]');
+      stdout.writeln('사용법: kimteam.exe [set-gemini-key | connect-gpt | disconnect-gpt | status | meeting "안건" [라운드] | list | watch [회의ID]]');
       exitCode = 2;
   }
 }
@@ -58,10 +66,17 @@ Future<void> serve(KimPaths paths) async {
   final store = SqliteStore.open(paths.database);
   final vault = Vault(paths);
   final geminiByMember = <String, Adapter>{};
+  final gptAuth = GptAuth(vault: vault);
+  Adapter? gpt;
 
   Adapter? adapterFor(String kind, String memberId) {
     // CI 점검 전용: 실제 공급자 없이 성공 경로를 확인한다
     if (kind == 'gemini' && Platform.environment['KIMTEAM_FAKE_GEMINI'] == '1') return _FakeGemini();
+    if (kind == 'gpt') {
+      // 로그인·구독 사용 동의·앱 한도 확인이 모두 끝난 경우에만 (하나라도 빠지면 생성 요청 0건)
+      if (!gptAuth.ready) return null;
+      return gpt ??= _Delayed(GptAdapter(auth: gptAuth), paths);
+    }
     if (kind == 'gemini') {
       // 무료 등급·결제 미연결을 사용자가 확인한 키만 쓴다 (구버전에서 등록한 키 포함)
       if (!geminiKeyUsable(vault)) return null;
@@ -160,11 +175,105 @@ Future<void> setGeminiKey(KimPaths paths) async {
   stdout.writeln('등록했어요. 사용할 모델: $model (무료 등급은 사용자 확인 기준)');
 }
 
+Future<void> connectGpt(KimPaths paths) async {
+  final auth = GptAuth(vault: Vault(paths));
+  stdout.writeln('ChatGPT 구독 연결을 시작해요. 브라우저가 열리면 로그인하고, "구독 사용"에 동의해 주세요.');
+  stdout.writeln('※ ChatGPT Plus·Pro 요금제 사용량을 씁니다. 김팀장은 API 키나 추가 결제를 쓰지 않아요.');
+  GptSession s;
+  try {
+    s = await auth.signIn(openBrowser: _openBrowser);
+  } on GptAuthError catch (e) {
+    stdout.writeln('연결하지 못했어요: ${e.message}');
+    exitCode = 1;
+    return;
+  }
+  stdout.writeln();
+  stdout.writeln('1) 로그인 완료: ${s.email.isEmpty ? '(이메일 정보 없음)' : s.email}');
+  if (!s.planUse) {
+    stdout.writeln('2) 구독 사용 동의: 없음 → GPT 팀원을 쓸 수 없어요. 다시 실행해 동의해 주세요.');
+    exitCode = 1;
+    return;
+  }
+  stdout.writeln('2) 구독 사용 동의: 있음');
+  stdout.writeln();
+  stdout.writeln('3) 추가 결제를 막기 위해 앱 한도를 확인해 주세요.');
+  stdout.writeln('   https://chatgpt.com 에서 설정 > 사용량(Usage) > 앱 한도(App limits)를 열고');
+  stdout.writeln('   목록의 "${GptAuth.appName}"을 100% 미만(예: 90%)으로 저장하세요.');
+  stdout.writeln('   100% 미만이면 한도를 다 써도 크레딧(추가 결제)을 쓰지 않아요.');
+  stdout.write('   AI김팀장이 목록에 보이고, 100% 미만으로 저장했나요? (y/N): ');
+  final yes = (stdin.readLineSync() ?? '').trim().toLowerCase();
+  final ok = yes == 'y' || yes == 'yes' || yes == '네' || yes == 'ㅇ';
+  auth.confirmLimit(ok);
+  if (!ok) {
+    stdout.writeln('   확인 전에는 GPT 팀원이 요청을 보내지 않아요. 설정한 뒤 connect-gpt 를 다시 실행해 주세요.');
+    exitCode = 1;
+    return;
+  }
+  stdout.writeln();
+  stdout.writeln('준비 완료! 회의 시작 예: kimteam.exe meeting "회의실 대관안 A와 B를 비교해 주세요"');
+}
+
+Future<void> _openBrowser(Uri url) async {
+  final u = url.toString();
+  stdout.writeln('브라우저가 열리지 않으면 아래 주소를 브라우저에 붙여넣으세요:');
+  stdout.writeln(u);
+  try {
+    if (Platform.isWindows) {
+      await Process.start('rundll32', ['url.dll,FileProtocolHandler', u], mode: ProcessStartMode.detached);
+    } else if (Platform.isMacOS) {
+      await Process.start('open', [u], mode: ProcessStartMode.detached);
+    } else {
+      await Process.start('xdg-open', [u], mode: ProcessStartMode.detached);
+    }
+  } catch (_) {}
+}
+
+/// Claude 없이 엔진만으로 회의 (GPT가 PM, 준비된 AI 팀원이 모두 자동으로 발언)
+Future<void> startMeeting(KimPaths paths, List<String> rest) async {
+  if (rest.isEmpty || rest.first.trim().isEmpty) {
+    stdout.writeln('사용법: kimteam.exe meeting "안건" [라운드 수 1~5]');
+    exitCode = 2;
+    return;
+  }
+  final agenda = rest.first.trim();
+  final rounds = rest.length > 1 ? (int.tryParse(rest[1]) ?? 2).clamp(1, 5) : 2;
+  final c = await _ensureEngine(paths, 'meeting-$pid');
+  if (c == null) {
+    stdout.writeln('엔진을 시작하지 못했어요.');
+    exitCode = 1;
+    return;
+  }
+  final ready = Map<String, dynamic>.from(await c.get('/readiness'));
+  final gpt = ready['gpt'] == true;
+  final gemini = ready['gemini'] == true;
+  if (!gpt) {
+    stdout.writeln('GPT가 준비되지 않았어요. kimteam.exe connect-gpt 를 먼저 실행해 주세요.');
+    c.close();
+    exitCode = 1;
+    return;
+  }
+  final v = await c.post('/meetings', {
+    'agenda': agenda,
+    'rounds': rounds,
+    'members': [
+      {'kind': 'gpt', 'name': 'GPT'},
+      if (gemini) {'kind': 'gemini', 'name': 'Gemini'},
+    ],
+    'notices': [GptAdapter.usageNotice, if (gemini) GeminiAdapter.dataUseNotice],
+  });
+  c.close();
+  stdout.writeln('회의를 시작했어요: ${v['id']} (GPT${gemini ? ' + Gemini' : ''}, $rounds라운드)');
+  await watch(paths, '${v['id']}');
+}
+
 Future<void> status(KimPaths paths) async {
   stdout.writeln('데이터 폴더: ${paths.root.path}');
   final v = Vault(paths);
   final confirmed = v.read('gemini_free_confirmed');
   stdout.writeln('Gemini 키: ${!v.has('gemini_key') ? '없음' : confirmed != null ? '등록됨 (무료 등급 사용자 확인 $confirmed)' : '등록됨, 무료 등급 확인 안 됨 → 회의에 쓰지 않아요. kimteam.exe set-gemini-key 에서 Enter로 확인해 주세요'}');
+  final g = GptAuth(vault: v).session;
+  stdout.writeln('ChatGPT: ${g == null ? '연결 안 됨' : '로그인됨 (${g.email})'}'
+      '${g == null ? '' : ' · 구독 사용 동의 ${g.planUse ? '있음' : '없음'} · 앱 한도 확인 ${GptAuth(vault: v).limitConfirmed ? '됨' : '안 됨'}'}');
   final c = await EngineClient.connect(paths, clientId: 'status');
   stdout.writeln('엔진: ${c == null ? '꺼져 있음' : '실행 중 (포트 ${c.port})'}');
   c?.close();

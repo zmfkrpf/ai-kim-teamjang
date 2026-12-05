@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'board_html.dart';
 import 'client.dart';
 import 'gemini.dart';
+import 'gpt.dart';
 
 /// Claude 데스크톱용 김팀장 커넥터 (MCP 도구).
 ///
@@ -34,7 +35,8 @@ class McpConnector {
   List<Map<String, dynamic>> get tools => [
         {
           'name': 'start_meeting',
-          'description': 'Claude(당신)와 Gemini가 참여하는 김팀장 회의를 시작합니다. 당신이 PM이며 첫 발언과 최종 결론을 맡습니다.',
+          'description': 'Claude(당신)와 연결된 AI 팀원(GPT·Gemini 중 준비된 쪽)이 참여하는 김팀장 회의를 시작합니다. '
+              '당신이 PM이며 첫 발언과 최종 결론을 맡습니다. 다른 AI의 발언을 대신 쓰지 마세요.',
           'inputSchema': {
             'type': 'object',
             'properties': {
@@ -153,19 +155,28 @@ class McpConnector {
       final c = await engine();
       switch (name) {
         case 'start_meeting':
+          final ready = Map<String, dynamic>.from(await c.get('/readiness'));
+          final gpt = ready['gpt'] == true;
+          final gemini = ready['gemini'] == true;
+          if (!gpt && !gemini) {
+            return _text('[멈춤] 회의에 참여할 AI 팀원이 연결되어 있지 않아요. 사용자에게 아래를 알리고 멈추세요. 다른 AI의 발언을 대신 쓰지 마세요.\n'
+                '- Gemini: 명령창에서 kimteam.exe set-gemini-key\n- GPT: 명령창에서 kimteam.exe connect-gpt');
+          }
           final v = await c.post('/meetings', {
             'agenda': args['agenda'],
             'rounds': args['rounds'] ?? 2,
             'members': [
               {'kind': 'host', 'name': 'Claude'},
-              {'kind': 'gemini', 'name': 'Gemini'},
+              if (gpt) {'kind': 'gpt', 'name': 'GPT'},
+              if (gemini) {'kind': 'gemini', 'name': 'Gemini'},
             ],
-            'notices': [GeminiAdapter.dataUseNotice],
+            'notices': [if (gemini) GeminiAdapter.dataUseNotice, if (gpt) GptAdapter.usageNotice],
           });
           final id = v['id'] as String;
           final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
           final board = uiSupported ? '[보드] 사용자가 진행을 볼 수 있게 show_board(meeting_id="$id")를 먼저 한 번 호출한 뒤 아래 행동을 이어가세요.\n' : '';
-          return _render(w, prefix: '[알림] ${GeminiAdapter.dataUseNotice} (사용자에게 한 줄로 전해 주세요)\n회의 ID: $id\n$board\n');
+          final notice = gemini ? '[알림] ${GeminiAdapter.dataUseNotice} (사용자에게 한 줄로 전해 주세요)\n' : '';
+          return _render(w, prefix: '$notice회의 ID: $id\n$board\n');
         case 'submit_turn_and_wait':
           final id = '${args['meeting_id']}';
           final r = await c.post('/meetings/$id/submit', {

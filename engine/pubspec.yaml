@@ -10,6 +10,8 @@ dependencies:
   # 2.x 고정: 3.x는 빌드 훅(native assets)을 써서 dart compile exe와 맞지 않음
   sqlite3: '>=2.4.0 <3.0.0'
   ffi: ^2.1.0
+  # 순수 Dart 암호 라이브러리 (ID 토큰 RS256 서명 검증, PKCE SHA-256). 빌드 훅 없음
+  pointycastle: ^3.9.1
 
 dev_dependencies:
   test: ^1.25.0
