@@ -411,7 +411,7 @@ class GptAuth {
   Future<(int, Map<String, dynamic>)> _getJson(Uri uri) async {
     try {
       final req = await http.getUrl(uri);
-      return _read(await req.close());
+      return await _read(await req.close());
     } on IOException {
       return (0, <String, dynamic>{});
     }
