@@ -201,9 +201,16 @@ class GptAuth {
     }
   }
 
+  /// 이 창(인스턴스)이 로그인해 사용자에게 보여 준 계정 등록과 세션 세대. 한도 입력은 여기에 묶인다.
+  String? _shownBinding;
+  int? _shownEpoch;
+
   /// 사용자가 ChatGPT 설정에 저장한 앱 한도 %를 기록한다. 1~99만 인정하고, 그 밖이면 기존 확인도 지운다.
+  /// 이 창이 보여 준 계정·워크스페이스·client_id·세션 세대가 지금 활성 세션과 다르면(입력 중 계정 전환)
+  /// 입력을 버리고, 새 계정의 확인 기록은 건드리지 않는다.
   bool confirmLimitPercent(int percent) {
     final s = session;
+    if (s != null && _shownBinding != null && (_shownBinding != s.binding || _shownEpoch != epoch)) return false;
     if (s == null || percent < 1 || percent >= 100) {
       vault.delete('gpt_limit_confirmed');
       return false;
@@ -242,8 +249,8 @@ class GptAuth {
   }
 
   /// 공식 세션 폐기 (revocation_endpoint, 리프레시 토큰). 빈 200이면 성공. 실패해도 로컬 정리는 진행한다.
-  Future<bool> revoke() async {
-    final s = session;
+  Future<bool> revoke([GptSession? previous]) async {
+    final s = previous ?? session;
     if (s == null || s.refreshToken.isEmpty) return true;
     final (cs, conf) = await _getJson(authBase.replace(path: '/.well-known/openid-configuration'));
     final ep = cs == 200 ? conf['revocation_endpoint'] : null;
@@ -425,6 +432,8 @@ class GptAuth {
     vault.write('gpt_client_id', clientId);
     saveSession(s);
     _rememberAccount(s);
+    _shownBinding = s.binding;
+    _shownEpoch = epoch;
     return s;
   }
 
@@ -622,10 +631,12 @@ class GptAdapter implements Adapter {
           return Spoke(text.trim(), model: use, modelVersion: version);
         case _Late():
           return late;
+        case _Stopped(:final why):
+          return Failed('GPT 응답 수신 중 $why로 중단했어요 (이미 처리된 요청이라 다시 보내지 않고 저장하지 않음)');
         case _Blocked():
           return Unavailable(auth.blocker ?? 'ChatGPT 계정·워크스페이스가 바뀌어 보내지 않았어요');
         case _Uncertain(:final why):
-          return Uncertain('GPT 요청을 보낸 뒤 응답 전에 연결이 끊겼어요 ($why). 처리 여부를 알 수 없어 자동으로 다시 보내지 않아요');
+          return Uncertain('GPT 요청을 보낸 뒤 결과를 받지 못했어요 ($why). 처리 여부를 알 수 없어 자동으로 다시 보내지 않아요');
         case _Incomplete(:final why):
           return Failed('GPT 응답이 완료 전에 끊겼어요 ($why, 저장하지 않음)');
         case _HttpError(:final status, :final code, :final message):
@@ -649,7 +660,12 @@ class GptAdapter implements Adapter {
           if (code == 'subscription_sharing_user_not_eligible') {
             return const Unavailable('이 ChatGPT 계정은 구독 사용 대상이 아니에요 (Plus·Pro 필요할 수 있음)');
           }
-          if (status == 503 || status == 502 || status == 500 || status == 504) {
+          if (status == 500 || status == 502 || status == 504) {
+            // 본문을 받은 뒤의 일반 게이트웨이 오류: 처리 여부를 알 수 없으므로 재발송하지 않는다
+            return Uncertain('GPT 요청 뒤 $status 오류 ($code). 처리 여부를 알 수 없어 자동으로 다시 보내지 않아요');
+          }
+          if (status == 503) {
+            // 공급자가 처리 전에 명시적으로 일시 거절(usage_unavailable 등): 마감 안에서 제한 재시도
             if (waits < unavailableDelays.length) {
               final wait = unavailableDelays[waits++];
               if (!task.fitsBeforeDeadline(wait)) return Failed('GPT 일시 오류 $status ($code) · 마감 안에 재시도할 수 없어요');
@@ -699,13 +715,24 @@ class GptAdapter implements Adapter {
       'store': false,
       'stream': true,
     })));
-    HttpClientResponse res;
-    try {
-      res = await req.close();
-    } catch (e) {
-      // 본문은 이미 보냈다: 공급자가 처리했는지 알 수 없으므로 재발송하지 않는다
-      return _Uncertain('$e'.split('\n').first);
+    // 본문을 보냈다. 응답 헤더를 기다리는 동안에도 마감·로그아웃·한도 확인 철회를 감지한다.
+    // 그때 끊으면 공급자가 처리했는지 알 수 없으므로 '확인 필요'로 돌려주고 늦은 답은 채택하지 않는다.
+    HttpClientResponse? got;
+    Object? sendError;
+    req.close().then((r) => got = r, onError: (Object e) => sendError = e);
+    while (got == null && sendError == null) {
+      if (task.expired) {
+        req.abort();
+        return const _Uncertain('마감 시각까지 응답 없음');
+      }
+      if (!allowed()) {
+        req.abort();
+        return const _Uncertain('보낸 뒤 로그아웃 또는 한도 확인 철회');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+    if (sendError != null) return _Uncertain('$sendError'.split('\n').first);
+    final res = got!;
     if (res.statusCode != 200) {
       final (_, j) = await GptAuth._read(res);
       final err = j['error'];
@@ -718,18 +745,18 @@ class GptAdapter implements Adapter {
     var lastCheck = DateTime.now();
     try {
       while (true) {
-        if (task.expired) return const _Late();
-        if (DateTime.now().difference(lastCheck) > const Duration(seconds: 1)) {
+        if (task.expired) return const _Stopped('마감');
+        if (DateTime.now().difference(lastCheck) > const Duration(milliseconds: 300)) {
           lastCheck = DateTime.now();
-          if (!allowed()) return const _Blocked(); // 로그아웃·확인 철회: 스트림을 끊는다
+          if (!allowed()) return const _Stopped('로그아웃 또는 한도 확인 철회'); // 스트림을 끊는다
         }
         final left = task.deadline == null ? const Duration(minutes: 3) : task.deadline!.difference(DateTime.now());
-        if (left <= Duration.zero) return const _Late();
+        if (left <= Duration.zero) return const _Stopped('마감');
         bool more;
         try {
           more = await it.moveNext().timeout(left);
         } on TimeoutException {
-          return const _Late();
+          return const _Stopped('마감');
         }
         if (!more) break;
         final line = it.current;
@@ -797,6 +824,11 @@ class _Done extends _Result {
 
 class _Late extends _Result {
   const _Late();
+}
+
+class _Stopped extends _Result {
+  final String why;
+  const _Stopped(this.why);
 }
 
 class _Blocked extends _Result {

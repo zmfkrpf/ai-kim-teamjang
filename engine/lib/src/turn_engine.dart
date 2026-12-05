@@ -52,6 +52,9 @@ class TurnEngine {
   /// 외부 AI 한 차례의 상한 시간. 넘으면 실패로 확정해 무한 대기를 끊는다.
   final Duration adapterTimeout;
 
+  /// 마감 뒤 어댑터가 결과를 정리해 돌려줄 여유
+  Duration get _grace => Duration(milliseconds: (adapterTimeout.inMilliseconds ~/ 10).clamp(200, 2000));
+
   /// 확정된 이벤트 알림 (화면·커넥터 갱신용)
   final void Function(EngineEvent event)? onEvent;
 
@@ -279,7 +282,8 @@ class TurnEngine {
 
     TurnResult r;
     try {
-      r = await adapters[member.id]!.perform(task).timeout(adapterTimeout);
+      // 어댑터가 마감 시각에 스스로 정리할 여유를 조금 준다 (보낸 요청은 '확인 필요'로 돌려줄 수 있게)
+      r = await adapters[member.id]!.perform(task).timeout(adapterTimeout + _grace);
     } on TimeoutException {
       task.cancel(); // 어댑터가 뒤늦게 재시도하지 못하게 막는다
       r = Failed('응답 시간 초과 (${adapterTimeout.inSeconds}초, 공급자 처리 결과 미확인)');

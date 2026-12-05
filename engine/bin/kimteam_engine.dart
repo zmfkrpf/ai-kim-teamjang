@@ -23,8 +23,9 @@ Future<void> main(List<String> args) async {
       await connectGpt(paths);
     case 'disconnect-gpt':
       final auth = GptAuth(vault: Vault(paths));
-      final revoked = await auth.revoke();
-      auth.forget();
+      final previous = auth.session;
+      auth.forget(); // 먼저 로컬에서 새 생성 요청을 막는다
+      final revoked = await auth.revoke(previous); // 그다음 이전 세션을 원격 폐기
       stdout.writeln('이 PC의 ChatGPT 로그인 정보와 앱 한도 확인을 지웠어요. 진행 중인 GPT 요청도 곧 멈춰요.');
       stdout.writeln(revoked ? 'ChatGPT 쪽 로그인 세션도 폐기했어요.' : 'ChatGPT 쪽 세션 폐기는 확인되지 않았어요. 필요하면 ChatGPT 설정 > 보안 > 로그인 연결에서 해제하세요.');
       stdout.writeln('같은 계정으로 다시 연결하면 기존 등록을 그대로 써서 앱 한도 목록에 새 항목이 생기지 않아요.');
