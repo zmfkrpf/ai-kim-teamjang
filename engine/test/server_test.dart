@@ -122,7 +122,8 @@ void main() {
     final r = await mcp().call('start_meeting', {'agenda': '세 AI 회의', 'rounds': 1});
     final id = (r['structuredContent'] as Map)['meeting_id'];
     final v = await client.get('/meetings/$id');
-    expect([for (final m in v['members']) m['kind']], ['host', 'gpt', 'gemini']);
+    // Gemini 구독(agy)이 준비돼 있으면 무료 키 대신 그쪽을 쓴다
+    expect([for (final m in v['members']) m['kind']], ['host', 'gpt', 'agy']);
     client.close();
     await server.close();
 
