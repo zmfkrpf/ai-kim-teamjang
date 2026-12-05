@@ -138,7 +138,7 @@ class MockOpenAI {
   }
 
   static Future<void> sse(HttpRequest req, List<String> deltas, {String? model, bool complete = true, Duration gap = Duration.zero}) async {
-    req.response.headers.contentType = ContentType('text', 'event-stream');
+    req.response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
     req.response.bufferOutput = false;
     void event(Map<String, dynamic> e) => req.response.write('event: ${e['type']}\ndata: ${jsonEncode(e)}\n\n');
     event({'type': 'response.created'});
@@ -314,7 +314,7 @@ void main() {
       expect(mock.responseBodies.length, 1);
 
       mock.responses = (req, n) async {
-        req.response.headers.contentType = ContentType('text', 'event-stream');
+        req.response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
         req.response.write('data: ${jsonEncode({
               'type': 'response.failed',
               'response': {
