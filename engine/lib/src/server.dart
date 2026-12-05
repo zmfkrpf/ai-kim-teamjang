@@ -112,6 +112,7 @@ class EngineServer {
   static String _notReady(String kind) => switch (kind) {
         'gemini' => 'Gemini 무료 키가 없거나 무료 등급 확인이 안 됐어요 (명령창에서 kimteam.exe set-gemini-key)',
         'gpt' => 'ChatGPT 연결·구독 사용 동의·앱 한도 확인 중 빠진 것이 있어요 (명령창에서 kimteam.exe connect-gpt)',
+        'agy' => 'Antigravity(agy) 설치·로그인·크레딧 끔 확인 중 빠진 것이 있어요 (명령창에서 kimteam.exe connect-agy)',
         _ => '$kind 연결이 준비되지 않았어요',
       };
 
@@ -299,7 +300,7 @@ class EngineServer {
           out = {'ok': true, 'pid': pid};
         case ('GET', ['readiness']):
           // 어떤 AI 팀원을 지금 회의에 넣을 수 있는지 (모델 호출 없이 연결 정보만 확인)
-          out = {for (final k in const ['gpt', 'gemini']) k: adapterFor(k, '$k:probe') != null};
+          out = {for (final k in const ['gpt', 'agy', 'gemini']) k: adapterFor(k, '$k:probe') != null};
         case ('POST', ['hello']):
           out = {'ok': true};
         case ('POST', ['bye']):

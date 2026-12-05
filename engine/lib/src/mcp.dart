@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'agy.dart';
 import 'board_html.dart';
 import 'client.dart';
 import 'gemini.dart';
@@ -157,8 +158,10 @@ class McpConnector {
         case 'start_meeting':
           final ready = Map<String, dynamic>.from(await c.get('/readiness'));
           final gpt = ready['gpt'] == true;
-          final gemini = ready['gemini'] == true;
-          if (!gpt && !gemini) {
+          // Gemini는 구독(agy)이 준비됐으면 그쪽을, 아니면 무료 키를 쓴다
+          final agy = ready['agy'] == true;
+          final gemini = !agy && ready['gemini'] == true;
+          if (!gpt && !gemini && !agy) {
             return _text('[멈춤] 회의에 참여할 AI 팀원이 연결되어 있지 않아요. 사용자에게 아래를 알리고 멈추세요. 다른 AI의 발언을 대신 쓰지 마세요.\n'
                 '- Gemini: 명령창에서 kimteam.exe set-gemini-key\n- GPT: 명령창에서 kimteam.exe connect-gpt',
                 error: true);
@@ -169,9 +172,10 @@ class McpConnector {
             'members': [
               {'kind': 'host', 'name': 'Claude'},
               if (gpt) {'kind': 'gpt', 'name': 'GPT'},
+              if (agy) {'kind': 'agy', 'name': 'Gemini'},
               if (gemini) {'kind': 'gemini', 'name': 'Gemini'},
             ],
-            'notices': [if (gemini) GeminiAdapter.dataUseNotice, if (gpt) GptAdapter.usageNotice],
+            'notices': [if (gemini) GeminiAdapter.dataUseNotice, if (gpt) GptAdapter.usageNotice, if (agy) AgyAdapter.usageNotice],
           });
           final id = v['id'] as String;
           final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');

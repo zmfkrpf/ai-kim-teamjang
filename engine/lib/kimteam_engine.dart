@@ -1,6 +1,7 @@
 /// AI김팀장 로컬 엔진
 library;
 
+export 'src/agy.dart';
 export 'src/board_html.dart';
 export 'src/client.dart';
 export 'src/gemini.dart';

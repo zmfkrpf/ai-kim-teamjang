@@ -21,6 +21,8 @@ Future<void> main(List<String> args) async {
       await setGeminiKey(paths);
     case 'connect-gpt':
       await connectGpt(paths);
+    case 'connect-agy':
+      await connectAgy(paths);
     case 'disconnect-gpt':
       final auth = GptAuth(vault: Vault(paths));
       final previous = auth.session;
@@ -45,7 +47,7 @@ Future<void> main(List<String> args) async {
       stdout.writeln(ok ? 'SELFTEST OK' : 'SELFTEST FAIL');
       if (!ok) exitCode = 1;
     default:
-      stdout.writeln('사용법: kimteam.exe [set-gemini-key | connect-gpt | disconnect-gpt | status | meeting "안건" [라운드] | list | watch [회의ID]]');
+      stdout.writeln('사용법: kimteam.exe [set-gemini-key | connect-gpt | disconnect-gpt | connect-agy | status | meeting "안건" [라운드] | list | watch [회의ID]]');
       exitCode = 2;
   }
 }
@@ -72,6 +74,8 @@ Future<void> serve(KimPaths paths) async {
   final geminiByMember = <String, Adapter>{};
   final gptAuth = GptAuth(vault: vault);
   Adapter? gpt;
+  final agySetup = AgySetup(paths);
+  Adapter? agy;
 
   Adapter? adapterFor(String kind, String memberId) {
     // CI 점검 전용: 실제 공급자 없이 성공 경로를 확인한다
@@ -80,6 +84,11 @@ Future<void> serve(KimPaths paths) async {
       // 로그인·구독 사용 동의·앱 한도 확인이 모두 끝난 경우에만 (하나라도 빠지면 생성 요청 0건)
       if (!gptAuth.ready) return null;
       return gpt ??= _Delayed(GptAdapter(auth: gptAuth), paths);
+    }
+    if (kind == 'agy') {
+      // 설치·크레딧 끔 확인이 끝나고, agy 설정의 크레딧 사용이 꺼져 있을 때만
+      if (!agySetup.ready) return null;
+      return agy ??= _Delayed(AgyAdapter(setup: agySetup, log: (l) => _log(paths, l)), paths);
     }
     if (kind == 'gemini') {
       // 무료 등급·결제 미연결을 사용자가 확인한 키만 쓴다 (구버전에서 등록한 키 포함)
@@ -250,6 +259,44 @@ Future<void> connectGpt(KimPaths paths) async {
   stdout.writeln('준비 완료! 회의 시작 예: kimteam.exe meeting "회의실 대관안 A와 B를 비교해 주세요"');
 }
 
+Future<void> connectAgy(KimPaths paths) async {
+  final setup = AgySetup(paths);
+  stdout.writeln('Gemini 구독(Antigravity CLI) 연결을 확인해요.');
+  final exe = setup.executable;
+  if (exe == null) {
+    stdout.writeln('1) agy를 찾지 못했어요. Antigravity CLI를 설치하고, 명령창에서 agy 를 한 번 실행해 로그인한 뒤 다시 실행하세요.');
+    stdout.writeln('   (윈도우는 PATH에 있는 agy.exe를 찾아요. 다른 위치면 KIMTEAM_AGY 환경변수로 지정할 수 있어요)');
+    exitCode = 1;
+    return;
+  }
+  stdout.writeln('1) agy 찾음: $exe');
+  stdout.writeln('   ※ 로그인은 김팀장이 대신하지 않아요. 아직이면 명령창에서 agy 를 실행해 로그인한 뒤 닫으세요.');
+  final c = setup.creditsOnReason;
+  if (c != null) {
+    stdout.writeln('2) $c');
+    setup.confirm(false);
+    exitCode = 1;
+    return;
+  }
+  stdout.writeln('2) agy 설정 파일의 AI 크레딧 사용: 꺼짐(또는 기본값)');
+  stdout.writeln();
+  stdout.writeln('3) 추가 결제를 막기 위해 직접 확인해 주세요.');
+  stdout.writeln('   - agy 안에서 /config → Use AI Credits 가 off 인지');
+  stdout.writeln('   - Antigravity 앱을 쓰신다면 설정 > Models > AI Credit Overages 가 Never 인지');
+  stdout.writeln('   ※ 김팀장은 앱 설정을 읽을 수 없어요. 앱 쪽 설정은 사용자 확인에 의존해요.');
+  stdout.write('   두 설정이 꺼짐(Never)으로 되어 있나요? 맞으면 never 라고 입력하세요: ');
+  final ans = (stdin.readLineSync() ?? '').trim().toLowerCase();
+  final ok = ans == 'never';
+  setup.confirm(ok);
+  if (!ok) {
+    stdout.writeln('   확인 전에는 Gemini 구독 팀원을 쓰지 않아요.');
+    exitCode = 1;
+    return;
+  }
+  stdout.writeln();
+  stdout.writeln('준비 완료! 이제 회의에서 Gemini는 무료 키 대신 구독(agy)을 써요.');
+}
+
 Future<void> _openBrowser(Uri url) async {
   final u = url.toString();
   stdout.writeln('브라우저가 열리지 않으면 아래 주소를 브라우저에 붙여넣으세요:');
@@ -282,7 +329,8 @@ Future<void> startMeeting(KimPaths paths, List<String> rest) async {
   }
   final ready = Map<String, dynamic>.from(await c.get('/readiness'));
   final gpt = ready['gpt'] == true;
-  final gemini = ready['gemini'] == true;
+  final agy = ready['agy'] == true;
+  final gemini = !agy && ready['gemini'] == true;
   if (!gpt) {
     stdout.writeln('GPT가 준비되지 않았어요. kimteam.exe connect-gpt 를 먼저 실행해 주세요.');
     c.close();
@@ -294,15 +342,16 @@ Future<void> startMeeting(KimPaths paths, List<String> rest) async {
     'rounds': rounds,
     'members': [
       {'kind': 'gpt', 'name': 'GPT'},
+      if (agy) {'kind': 'agy', 'name': 'Gemini'},
       if (gemini) {'kind': 'gemini', 'name': 'Gemini'},
     ],
-    'notices': [GptAdapter.usageNotice, if (gemini) GeminiAdapter.dataUseNotice],
+    'notices': [GptAdapter.usageNotice, if (agy) AgyAdapter.usageNotice, if (gemini) GeminiAdapter.dataUseNotice],
   });
   try {
     await c.post('/bye');
   } catch (_) {}
   c.close();
-  stdout.writeln('회의를 시작했어요: ${v['id']} (GPT${gemini ? ' + Gemini' : ''}, $rounds라운드)');
+  stdout.writeln('회의를 시작했어요: ${v['id']} (GPT${agy ? ' + Gemini 구독(agy)' : gemini ? ' + Gemini 무료 키' : ''}, $rounds라운드)');
   await watch(paths, '${v['id']}');
 }
 
@@ -327,6 +376,8 @@ Future<void> status(KimPaths paths) async {
   final pct = ga.confirmedPercent;
   stdout.writeln('ChatGPT: ${g == null ? '연결 안 됨' : '로그인됨 (${g.email})'}'
       '${g == null ? '' : ' · 구독 사용 동의 ${g.planUse ? '있음' : '없음'} · 앱 한도 확인 ${ga.limitConfirmed ? '됨${pct == null ? '' : ' ($pct%)'}' : '안 됨 (connect-gpt 에서 % 입력)'}'}');
+  final agySetup = AgySetup(paths);
+  stdout.writeln('Gemini 구독(agy): ${agySetup.ready ? '준비됨 (${agySetup.executable})' : '준비 안 됨 · ${agySetup.blocker}'}');
   final c = await EngineClient.connect(paths, clientId: 'status');
   stdout.writeln('엔진: ${c == null ? '꺼져 있음' : '실행 중 (포트 ${c.port})'}');
   c?.close();
