@@ -259,6 +259,16 @@ void main() {
       expect(s.planUse, isTrue);
     });
 
+    test('다시 시도에서 취소되면 그 시도에서 받은 등록 정보를 버리고 이전 상태로 되돌린다', () async {
+      mock.failExchanges = 1;
+      var n = 0;
+      await expectLater(
+          auth.signIn(openBrowser: (u) => ++n == 1 ? mock.browser(u) : mock.browser(u, error: 'access_denied'), port: 0),
+          throwsA(isA<GptAuthError>()));
+      expect(auth.savedClientId, isNull);
+      expect(auth.session, isNull);
+    });
+
     test('서명이 위조된 ID 토큰이면 저장하지 않는다', () async {
       mock.signWith = newKey();
       await expectLater(auth.signIn(openBrowser: mock.browser, port: 0), throwsA(isA<GptAuthError>()));

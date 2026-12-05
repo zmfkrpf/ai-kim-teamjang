@@ -200,6 +200,10 @@ Future<void> connectGpt(KimPaths paths) async {
   stdout.writeln('2) 구독 사용 동의: 있음');
   stdout.writeln();
   stdout.writeln('3) 추가 결제를 막기 위해 앱 한도를 확인해 주세요.');
+  if (auth.lastSignInWasNewRegistration) {
+    stdout.writeln('   ※ 이번에 새로 등록했어요. 앱 한도 목록에 AI김팀장 항목이 새로 생겼을 수 있고, 새 항목은 보통 100%예요.');
+    stdout.writeln('     예전에 설정했더라도 목록을 다시 열어 모든 AI김팀장 항목이 100% 미만인지 확인해 주세요.');
+  }
   stdout.writeln('   https://chatgpt.com 에서 설정 > 사용량(Usage) > 앱 한도(App limits)를 열고');
   stdout.writeln('   목록의 "${GptAuth.appName}"을 100% 미만(예: 90%)으로 저장하세요.');
   stdout.writeln('   100% 미만이면 한도를 다 써도 크레딧(추가 결제)을 쓰지 않아요.');

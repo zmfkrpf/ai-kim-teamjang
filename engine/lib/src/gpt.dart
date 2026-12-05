@@ -209,15 +209,29 @@ class GptAuth {
     Duration timeout = const Duration(minutes: 5),
     void Function()? onRetry,
   }) async {
+    final previous = savedClientId;
     try {
       return await _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout);
     } on GptAuthError catch (e) {
       if (e.code != 'invalid_grant' || e.issuedClientId == null) rethrow;
       vault.write('gpt_client_id', e.issuedClientId!);
       onRetry?.call();
-      return _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout);
+      try {
+        return await _signInOnce(openBrowser: openBrowser, port: port, timeout: timeout);
+      } catch (_) {
+        // 다시 시도도 실패·취소: 그 시도에서 받은 등록 정보는 버리고 이전 상태로 되돌린다
+        if (previous == null) {
+          vault.delete('gpt_client_id');
+        } else {
+          vault.write('gpt_client_id', previous);
+        }
+        rethrow;
+      }
     }
   }
+
+  /// 이번 로그인이 새 앱 등록이었는지 (ChatGPT 앱 한도 목록에 새 항목이 생길 수 있음)
+  bool lastSignInWasNewRegistration = false;
 
   Future<GptSession> _signInOnce({
     required Future<void> Function(Uri url) openBrowser,
@@ -284,6 +298,7 @@ class GptAuth {
     if (code == null || code.isEmpty) throw const GptAuthError('no_code', '로그인 응답에 code가 없어요');
 
     String clientId;
+    lastSignInWasNewRegistration = saved == null;
     if (saved == null) {
       final issued = p['client_id'];
       if (issued == null || issued.isEmpty || issued == 'dynamic_agent_client') {
