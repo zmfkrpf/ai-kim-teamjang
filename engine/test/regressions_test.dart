@@ -232,15 +232,21 @@ void main() {
     expect(engine.meeting.entries.where((e) => e.memberId == 'gemini' && e.kind == EntryKind.speech), isEmpty);
   });
 
-  test('실제로 답한 Gemini 모델을 회의록에 남기고, 바뀌면 다시 알린다 (Gemini 검토 4)', () async {
+  test('요청 모델과 공급자가 보고한 응답 버전을 따로 남기고, 바뀌면 다시 알린다 (Gemini 검토 4)', () async {
     var call = 0;
     final engine = makeEngine({
-      'gemini': ReviewAdapter((task) async => Spoke('답 ${++call}', model: call == 1 ? 'gemini-4-hydrogen' : 'gemini-3.8-flash')),
+      'gemini': ReviewAdapter((task) async {
+        call++;
+        if (call == 1) return const Spoke('답', model: 'gemini-4-hydrogen', modelVersion: 'gemini-4-hydrogen-001');
+        return const Spoke('답', model: 'gemini-3.8-flash'); // 버전 미보고
+      }),
     }, rounds: 3);
     await engine.runUntilBlocked();
     final notes = engine.meeting.entries.where((e) => e.kind == EntryKind.notice).map((e) => e.text).toList();
-    expect(notes, contains('gemini 응답 모델: gemini-4-hydrogen'));
-    expect(notes.where((n) => n.contains('gemini-4-hydrogen에서 gemini-3.8-flash')).length, 1);
-    expect(engine.meeting.turns.first.model, 'gemini-4-hydrogen');
+    expect(notes, contains('gemini 응답 모델: gemini-4-hydrogen-001 (요청 gemini-4-hydrogen)'));
+    expect(notes.where((n) => n.contains('→ 응답 버전 미확인 (요청 gemini-3.8-flash)')).length, 1);
+    expect(engine.meeting.turns[0].model, 'gemini-4-hydrogen-001');
+    expect(engine.meeting.turns[0].requestedModel, 'gemini-4-hydrogen');
+    expect(engine.meeting.turns[1].model, '미확인');
   });
 }

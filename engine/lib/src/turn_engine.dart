@@ -313,14 +313,19 @@ class TurnEngine {
 
   void _apply(Turn t, Member m, TurnResult r) {
     switch (r) {
-      case Spoke(:final text, :final model):
-        if (model != null) {
-          final prev = meeting.turns.lastWhere((x) => x.memberId == m.id && x.model != null && x.id != t.id,
+      case Spoke(:final text, :final model, :final modelVersion):
+        if (model != null || modelVersion != null) {
+          // 이 요청에서 실제로 쓴 값만 기록한다 (다른 회의의 모델 전환과 섞이지 않게)
+          final prev = meeting.turns.lastWhere((x) => x.memberId == m.id && x.requestedModel != null && x.id != t.id,
               orElse: () => Turn(id: 0, meetingId: '', round: 0, memberId: '', kind: TurnKind.speech));
-          t.model = model;
-          if (prev.model != model) {
-            _add(EntryKind.notice, prev.model == null ? '${m.name} 응답 모델: $model' : '${m.name} 응답 모델이 ${prev.model}에서 $model(으)로 바뀌었어요 (일시 오류로 전환)',
-                memberId: m.id);
+          t
+            ..requestedModel = model
+            ..model = modelVersion ?? '미확인';
+          String label(Turn x) => '${x.model == '미확인' ? '응답 버전 미확인' : x.model} (요청 ${x.requestedModel})';
+          if (prev.requestedModel == null) {
+            _add(EntryKind.notice, '${m.name} 응답 모델: ${label(t)}', memberId: m.id);
+          } else if (prev.requestedModel != t.requestedModel || prev.model != t.model) {
+            _add(EntryKind.notice, '${m.name} 응답 모델이 바뀌었어요: ${label(prev)} → ${label(t)}', memberId: m.id);
           }
         }
         _accept(t, m, text);
@@ -473,6 +478,14 @@ class TurnEngine {
   }
 
   void _recover() {
+    // 이전 버전이 연결 없는 팀원의 차례를 호스트 대기로 저장한 경우: 보낸 적 없는 차례로 되돌리고 재연결을 요청한다
+    final misrouted = meeting.turns
+        .where((t) => t.status == TurnStatus.waitingHost && members[t.memberId]?.mode != MemberMode.host)
+        .toList();
+    for (final t in misrouted) {
+      final m = members[t.memberId];
+      if (m != null) _atomic(() => _needsReconnect(t, m, '이전 버전에서 다른 팀원 대기로 잘못 저장된 차례를 되돌렸어요'));
+    }
     final running = meeting.turns.where((t) => t.status == TurnStatus.running).toList();
     if (running.isEmpty) return;
     _atomic(() => _markReview(running));

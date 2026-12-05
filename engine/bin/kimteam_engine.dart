@@ -147,12 +147,16 @@ Future<void> setGeminiKey(KimPaths paths) async {
   stdout.write('무료 등급이고 결제가 연결되지 않은 키가 맞나요? (y/N): ');
   final yes = (stdin.readLineSync() ?? '').trim().toLowerCase();
   if (yes != 'y' && yes != 'yes' && yes != '네' && yes != 'ㅇ') {
-    stdout.writeln('등록하지 않았어요. 결제가 연결되지 않은 무료 프로젝트의 키로 다시 시도해 주세요.');
+    final same = Vault(paths).read('gemini_key') == key;
+    recordGeminiFreeAnswer(Vault(paths), key, free: false);
+    stdout.writeln(same
+        ? '이 키의 무료 등급 확인을 취소했어요. 다시 확인할 때까지 회의에 쓰지 않아요.'
+        : '새 키는 등록하지 않았어요. 기존 키 설정은 그대로예요.');
+    stdout.writeln('결제가 연결되지 않은 무료 프로젝트의 키로 다시 시도해 주세요.');
     exitCode = 1;
     return;
   }
-  Vault(paths).write('gemini_key', key);
-  Vault(paths).write('gemini_free_confirmed', DateTime.now().toIso8601String());
+  recordGeminiFreeAnswer(Vault(paths), key, free: true);
   stdout.writeln('등록했어요. 사용할 모델: $model (무료 등급은 사용자 확인 기준)');
 }
 

@@ -12,6 +12,19 @@ import 'vault.dart';
 /// 구버전에서 확인 없이 등록한 키는 확인 전까지 생성 요청에 쓰지 않는다.
 bool geminiKeyUsable(Vault vault) => vault.has('gemini_key') && vault.has('gemini_free_confirmed');
 
+/// 무료 등급·결제 미연결 질문의 답을 기록한다.
+/// - 예: 키와 확인 시각을 저장
+/// - 아니오 + 지금 등록된 키와 같은 키: 기존 확인을 취소해 확인 전까지 생성 요청을 막는다
+/// - 아니오 + 다른 새 키: 새 키를 등록하지 않고 기존 키·확인은 그대로 둔다
+void recordGeminiFreeAnswer(Vault vault, String key, {required bool free, DateTime? at}) {
+  if (free) {
+    vault.write('gemini_key', key);
+    vault.write('gemini_free_confirmed', (at ?? DateTime.now()).toIso8601String());
+  } else if (vault.read('gemini_key') == key) {
+    vault.delete('gemini_free_confirmed');
+  }
+}
+
 class GeminiAdapter implements Adapter {
   static const dataUseNotice = '이 회의에는 무료 Gemini 키 팀원이 있어요. 무료 키로 보낸 회의 내용은 구글의 모델 개선에 쓰일 수 있으니 '
       '기밀·개인정보는 넣지 마세요.';
@@ -78,10 +91,11 @@ class GeminiAdapter implements Adapter {
         if (((m['supportedGenerationMethods'] as List?) ?? const []).contains('generateContent')) '${m['name']}'.replaceFirst('models/', '')
     ];
     _available = names;
+    // 무료 허용 목록에 있는 모델만 쓴다. 공통 모델이 없으면 생성 요청을 보내지 않는다.
     for (final p in preferred) {
       if (names.contains(p)) return p;
     }
-    return names.firstWhere((n) => n.contains('flash'), orElse: () => names.isEmpty ? throw StateError('쓸 수 있는 모델이 없어요') : names.first);
+    throw StateError('이 키로 쓸 수 있는 허용 무료 모델이 없어요 (${preferred.join(', ')})');
   }
 
   static String reason(Map<String, dynamic> j) {
@@ -133,9 +147,11 @@ class GeminiAdapter implements Adapter {
     } catch (e) {
       return Failed('Gemini 연결 확인 실패: $e');
     }
+    // 이 요청이 쓰는 모델. 다른 회의가 공용 기본값(model)을 바꿔도 이 요청의 기록은 바뀌지 않는다.
+    var use = model!;
     var rateRetried = false;
     var transientOnModel = 0;
-    final tried = <String>{model!};
+    final tried = <String>{use};
     String lastError = '';
     for (var attempt = 0; attempt < 8; attempt++) {
       // 생성 요청 직전에 마감·취소를 확인한다 (마감 뒤 새 생성 요청 0건)
@@ -143,7 +159,7 @@ class GeminiAdapter implements Adapter {
       int code;
       Map<String, dynamic> j;
       try {
-        (code, j) = await _send('POST', '/models/$model:generateContent', {
+        (code, j) = await _send('POST', '/models/$use:generateContent', {
           'contents': [
             {
               'role': 'user',
@@ -162,7 +178,8 @@ class GeminiAdapter implements Adapter {
         final parts = (j['candidates'] as List?)?.firstOrNull?['content']?['parts'] as List? ?? const [];
         final text = parts.map((p) => p['text'] ?? '').join().trim();
         if (text.isEmpty) return const Failed('Gemini가 빈 답을 보냈어요');
-        return Spoke(text, model: model);
+        final version = j['modelVersion'];
+        return Spoke(text, model: use, modelVersion: version is String && version.isNotEmpty ? version : null);
       }
       if (code == 429) {
         final c = classify429(j);
@@ -185,8 +202,9 @@ class GeminiAdapter implements Adapter {
           await Future<void>.delayed(wait);
           continue;
         }
-        final next = await _fallbackAfter(model!);
+        final next = await _fallbackAfter(use);
         if (next != null && tried.add(next)) {
+          use = next;
           model = next; // 이후 차례도 덜 붐비는 모델로
           transientOnModel = 0;
           continue;

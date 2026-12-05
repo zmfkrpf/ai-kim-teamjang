@@ -148,8 +148,11 @@ class Turn {
   /// 저장된 답 또는 오류 사유
   String? result;
 
-  /// 실제로 답한 공급자 모델
+  /// 공급자가 보고한 응답 모델 버전 ('미확인' = 공급자가 알려주지 않음)
   String? model;
+
+  /// 이 차례에서 요청한 모델 이름
+  String? requestedModel;
 
   Turn({
     required this.id,
@@ -163,6 +166,7 @@ class Turn {
     this.versionAtDispatch,
     this.result,
     this.model,
+    this.requestedModel,
   });
 
   bool get finished => const {TurnStatus.done, TurnStatus.superseded, TurnStatus.skipped, TurnStatus.failed}.contains(status);
@@ -179,6 +183,7 @@ class Turn {
         'versionAtDispatch': versionAtDispatch,
         'result': result,
         if (model != null) 'model': model,
+        if (requestedModel != null) 'requestedModel': requestedModel,
       };
 
   factory Turn.fromJson(Map<String, dynamic> j) => Turn(
@@ -193,6 +198,7 @@ class Turn {
         versionAtDispatch: j['versionAtDispatch'],
         result: j['result'],
         model: j['model'],
+        requestedModel: j['requestedModel'],
       );
 }
 
@@ -331,9 +337,12 @@ sealed class TurnResult {
 class Spoke extends TurnResult {
   final String text;
 
-  /// 실제로 답한 공급자 모델 (알 수 있을 때만)
+  /// 이 요청에서 보낸 모델 이름 (공급자 별칭일 수 있음)
   final String? model;
-  const Spoke(this.text, {this.model});
+
+  /// 공급자가 응답에 적어 보낸 실제 모델 버전. 없으면 null(미확인).
+  final String? modelVersion;
+  const Spoke(this.text, {this.model, this.modelVersion});
 }
 
 /// 공급자 연결이 준비되지 않음 (키 없음, 무료 등급 미확인 등). 다른 팀원이 대신 발언하지 않고 회의를 멈춘다.

@@ -133,6 +133,19 @@ void main() {
     expect(geminiKeyUsable(v), isTrue);
     dir.deleteSync(recursive: true);
   });
+
+  test('같은 키에 무료 등급 "아니오"면 기존 확인을 취소하고, 다른 새 키를 취소하면 기존 확인은 유지 (GPT 검토 4)', () {
+    final dir = Directory.systemTemp.createTempSync('kim-vault');
+    final v = Vault(KimPaths(dir));
+    recordGeminiFreeAnswer(v, 'key-A', free: true);
+    expect(geminiKeyUsable(v), isTrue);
+    recordGeminiFreeAnswer(v, 'key-B', free: false); // 새 키 등록 취소
+    expect(v.read('gemini_key'), 'key-A');
+    expect(geminiKeyUsable(v), isTrue);
+    recordGeminiFreeAnswer(v, 'key-A', free: false); // 같은 키 철회
+    expect(geminiKeyUsable(v), isFalse);
+    dir.deleteSync(recursive: true);
+  });
 }
 
 /// 연결(openUrl)이 늦게 열리는 공급자
