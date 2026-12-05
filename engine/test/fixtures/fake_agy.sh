@@ -1,0 +1,14 @@
+#!/bin/sh
+here="$(cd "$(dirname "$0")" && pwd)"
+mode="$(cat "$here/mode")"
+printf '%s' "$2" > "$here/last_prompt"
+pwd > "$here/last_cwd"
+printf '%s\n' "$@" > "$here/last_args"
+case "$mode" in
+  ok) printf '{"conversation_id":"c1","status":"SUCCESS","response":"Gemini 구독 답변입니다","num_turns":1}' ;;
+  limit) printf '{"status":"ERROR","error":"Usage Limit Reached. Your limit will reset in 3 days"}'; echo "quota exhausted" >&2; exit 1 ;;
+  auth) echo "Error: authentication required" >&2; exit 1 ;;
+  empty) exit 0 ;;
+  crash) echo "panic: boom" ; exit 3 ;;
+  hang) sleep 30 & echo $! > "$here/child_pid"; wait ;;
+esac
