@@ -485,10 +485,27 @@ Future<void> watch(KimPaths paths, String which) async {
 
   await refresh();
   Timer.periodic(const Duration(seconds: 2), (_) => refresh().catchError((Object e) => stdout.writeln('엔진 연결 끊김: $e')));
+  String? reopen; // 끝난 회의에 넣으려는 지시 (확인 대기)
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     final t = line.trim();
     if (t.isEmpty) continue;
     try {
+      if (reopen != null) {
+        final text = reopen;
+        reopen = null;
+        if (t.toLowerCase() == 'y' || t == '네') {
+          await c.post('/meetings/$id/interject', {'text': text});
+          stdout.writeln('→ 지시 접수: 결론을 다시 써요.');
+        } else {
+          stdout.writeln('→ 취소했어요. 결론은 그대로예요.');
+        }
+        continue;
+      }
+      if (t.startsWith('/') && t != '/재개' && !t.startsWith('/참여 ')) {
+        // 다른 프로그램 명령(예: /credits)을 잘못 입력한 경우: 지시로 보내지 않는다
+        stdout.writeln('→ 알 수 없는 명령이라 보내지 않았어요: $t  (쓸 수 있는 명령: /재개, /참여 <팀원ID>)');
+        continue;
+      }
       if (t == '/재개') {
         await c.post('/meetings/$id/resume');
         stdout.writeln('→ 재개했어요.');
@@ -497,6 +514,13 @@ Future<void> watch(KimPaths paths, String which) async {
         await c.post('/meetings/$id/members/${Uri.encodeComponent(mid)}/resume');
         stdout.writeln('→ $mid 다시 참여.');
       } else {
+        final v = await c.get('/meetings/$id');
+        if (v['status'] == 'done') {
+          // 끝난 회의에 지시를 넣으면 결론을 다시 쓰게 되어 사용량이 든다: 한 번 확인한다
+          reopen = t;
+          stdout.writeln('→ 회의가 이미 끝났어요. 이 지시로 결론을 다시 쓸까요? (y = 다시 쓰기, 그 밖 = 취소)');
+          continue;
+        }
         await c.post('/meetings/$id/interject', {'text': t});
         stdout.writeln('→ 지시 접수: 다음 발언 전에 반영돼요.');
       }
