@@ -159,4 +159,13 @@ void main() {
     expect(setup.ready, isFalse);
     expect(setup.blocker, contains('다시 확인'));
   });
+
+  test('실행 옵션 오류는 결과 모름이 아니라 설정 문제로 멈추고, 크레딧 설정은 agy가 아는 키만 쓴다', () async {
+    mode('badopt');
+    final r = await adapter().perform(agyTask(const Duration(seconds: 10)));
+    expect(r, isA<Unavailable>());
+    expect((r as Unavailable).reason, contains('실행 옵션'));
+    expect(AgyAdapter.sessionSettings.containsKey('useAiCredits'), isFalse);
+    expect(AgyAdapter.sessionSettings['useG1Credits'], isFalse);
+  });
 }

@@ -163,8 +163,8 @@ class AgyAdapter implements Adapter {
   /// 공식 규칙상 deny가 사용자의 allow보다 우선한다. 회의 발언은 도구 없이 답만 하면 된다.
   /// (실기 확인: agy 1.5.26에서 폴더 밖 파일 읽기가 deny 규칙으로 차단되고 일반 질문에는 정상 답변)
   static const sessionSettings = {
+    // agy 1.5.26 실기: --settings는 모르는 키가 있으면 실행을 거부한다 (useAiCredits는 모르는 키)
     'useG1Credits': false,
-    'useAiCredits': false,
     'permissions': {
       'deny': ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'],
     },
@@ -280,6 +280,11 @@ class AgyAdapter implements Adapter {
       if (code != 0 || status == 'ERROR') return const Unavailable('agy 로그인이 필요해요. 명령창에서 agy 를 실행해 로그인해 주세요');
     }
     if (env == null) {
+      // 실행 옵션 오류(예: --settings의 모르는 키)는 모델을 부르기 전에 거부된 것: 결과 모름이 아니라 설정 문제로 멈춘다
+      final optErr = RegExp(r'^error:\s*--[a-z-]+', caseSensitive: false).firstMatch(stderrText);
+      if (code != 0 && optErr != null) {
+        return Unavailable('agy가 실행 옵션을 거부했어요 (${_short(stderrText)}). agy 버전이 바뀌었을 수 있어요. 김팀장을 업데이트해 주세요');
+      }
       if (code == 0 && stdoutText.isEmpty) return const Failed('agy가 빈 출력을 냈어요 (저장하지 않음)');
       // 결과 형식이 없이 끝남(비정상 종료): 처리 여부를 알 수 없다
       return Uncertain('agy가 결과 없이 종료됐어요 (종료 코드 $code). 처리 여부를 알 수 없어 다시 보내지 않아요');
