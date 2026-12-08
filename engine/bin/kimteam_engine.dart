@@ -46,6 +46,9 @@ Future<void> main(List<String> args) async {
       v.delete('selftest');
       stdout.writeln(ok ? 'SELFTEST OK' : 'SELFTEST FAIL');
       if (!ok) exitCode = 1;
+    case 'self-test-agy':
+      // CI 전용: 가짜 agy.exe로 마감 시 부모·자식 프로세스 종료, 임시 폴더 삭제, 재호출 0건 확인
+      await selfTestAgy(paths, args.length > 1 ? args[1] : '');
     default:
       stdout.writeln('사용법: kimteam.exe [set-gemini-key | connect-gpt | disconnect-gpt | connect-agy | status | meeting "안건" [라운드] | list | watch [회의ID]]');
       exitCode = 2;
@@ -271,14 +274,17 @@ Future<void> connectAgy(KimPaths paths) async {
   }
   stdout.writeln('1) agy 찾음: $exe');
   stdout.writeln('   ※ 로그인은 김팀장이 대신하지 않아요. 아직이면 명령창에서 agy 를 실행해 로그인한 뒤 닫으세요.');
-  final c = setup.creditsOnReason;
+  final acct = setup.activeAccount;
+  stdout.writeln('   로그인 계정: ${acct ?? '(설정 파일에서 확인할 수 없음)'}');
+  final c = setup.creditsOnReason ?? setup.notSubscriptionReason ?? setup.broadAccessReason;
   if (c != null) {
     stdout.writeln('2) $c');
     setup.confirm(false);
     exitCode = 1;
     return;
   }
-  stdout.writeln('2) agy 설정 파일의 AI 크레딧 사용: 꺼짐(또는 기본값)');
+  stdout.writeln('2) agy 설정: AI 크레딧 사용 꺼짐, 구독 로그인 방식, 넓은 자동 허용 규칙 없음');
+  stdout.writeln('   ※ 회의 실행은 작업 폴더 안만 허용하는 default 모드로 고정하고, 종량제 API 키 변수는 넘기지 않아요.');
   stdout.writeln();
   stdout.writeln('3) 추가 결제를 막기 위해 직접 확인해 주세요.');
   stdout.writeln('   - agy 안에서 /config → Use AI Credits 가 off 인지');
@@ -295,6 +301,45 @@ Future<void> connectAgy(KimPaths paths) async {
   }
   stdout.writeln();
   stdout.writeln('준비 완료! 이제 회의에서 Gemini는 무료 키 대신 구독(agy)을 써요.');
+}
+
+Future<void> selfTestAgy(KimPaths paths, String fakeExe) async {
+  final home = Directory.systemTemp.createTempSync('kim-agy-home');
+  final setup = AgySetup(paths, env: {...Platform.environment, 'KIMTEAM_AGY': fakeExe, 'USERPROFILE': home.path, 'HOME': home.path});
+  setup.confirm(true);
+  final dir = File(fakeExe).parent.path;
+  final sep = Platform.pathSeparator;
+  var starts = 0;
+  final meeting = Meeting(id: 'selftest', agenda: '시험', order: ['agy:1']);
+  final member = Member(id: 'agy:1', name: 'Gemini');
+  final turn = Turn(id: 1, meetingId: 'selftest', round: 1, memberId: member.id, kind: TurnKind.speech, attemptId: 'x');
+  final task = TurnTask.snapshot(meeting: meeting, turn: turn, member: member, members: {member.id: member}, deadline: DateTime.now().add(const Duration(seconds: 4)));
+  final r = await AgyAdapter(setup: setup, log: (l) {
+    stdout.writeln('log: $l');
+  }).perform(task);
+  starts = File('$dir${sep}fake_parent.pid').existsSync() ? 1 : 0;
+  await Future<void>.delayed(const Duration(seconds: 1));
+  Future<bool> alive(String file) async {
+    final f = File('$dir$sep$file');
+    if (!f.existsSync()) return false;
+    final id = f.readAsStringSync().trim();
+    if (Platform.isWindows) {
+      final out = await Process.run('tasklist', ['/FI', 'PID eq $id', '/NH']);
+      return '${out.stdout}'.contains(' $id ');
+    }
+    return Directory('/proc/$id').existsSync();
+  }
+  final parentAlive = await alive('fake_parent.pid');
+  final childAlive = await alive('fake_child.pid');
+  final cwd = File('$dir${sep}fake_cwd.txt').existsSync() ? File('$dir${sep}fake_cwd.txt').readAsStringSync() : '';
+  final cwdGone = cwd.isNotEmpty && !Directory(cwd).existsSync();
+  final scratchEmpty = !paths.scratch.existsSync() || paths.scratch.listSync().isEmpty;
+  final ok = r is Uncertain && starts == 1 && !parentAlive && !childAlive && cwdGone && scratchEmpty;
+  stdout.writeln('result: ${r.runtimeType} · 실행 $starts회 · 부모 생존 $parentAlive · 자식 생존 $childAlive · 임시 폴더 삭제 $cwdGone · scratch 비움 $scratchEmpty');
+  stdout.writeln(ok ? 'AGY SELFTEST OK' : 'AGY SELFTEST FAIL');
+  setup.confirm(false);
+  home.deleteSync(recursive: true);
+  if (!ok) exitCode = 1;
 }
 
 Future<void> _openBrowser(Uri url) async {
@@ -485,44 +530,24 @@ Future<void> watch(KimPaths paths, String which) async {
 
   await refresh();
   Timer.periodic(const Duration(seconds: 2), (_) => refresh().catchError((Object e) => stdout.writeln('엔진 연결 끊김: $e')));
-  String? reopen; // 끝난 회의에 넣으려는 지시 (확인 대기)
+  final input = WatchInput();
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
-    final t = line.trim();
-    if (t.isEmpty) continue;
     try {
-      if (reopen != null) {
-        final text = reopen;
-        reopen = null;
-        if (t.toLowerCase() == 'y' || t == '네') {
-          await c.post('/meetings/$id/interject', {'text': text});
-          stdout.writeln('→ 지시 접수: 결론을 다시 써요.');
-        } else {
-          stdout.writeln('→ 취소했어요. 결론은 그대로예요.');
-        }
-        continue;
-      }
-      if (t.startsWith('/') && t != '/재개' && !t.startsWith('/참여 ')) {
-        // 다른 프로그램 명령(예: /credits)을 잘못 입력한 경우: 지시로 보내지 않는다
-        stdout.writeln('→ 알 수 없는 명령이라 보내지 않았어요: $t  (쓸 수 있는 명령: /재개, /참여 <팀원ID>)');
-        continue;
-      }
-      if (t == '/재개') {
-        await c.post('/meetings/$id/resume');
-        stdout.writeln('→ 재개했어요.');
-      } else if (t.startsWith('/참여 ')) {
-        final mid = t.substring(4).trim();
-        await c.post('/meetings/$id/members/${Uri.encodeComponent(mid)}/resume');
-        stdout.writeln('→ $mid 다시 참여.');
-      } else {
-        final v = await c.get('/meetings/$id');
-        if (v['status'] == 'done') {
-          // 끝난 회의에 지시를 넣으면 결론을 다시 쓰게 되어 사용량이 든다: 한 번 확인한다
-          reopen = t;
+      final done = input.awaitingConfirm ? false : (await c.get('/meetings/$id'))['status'] == 'done';
+      switch (input.handle(line, meetingDone: done)) {
+        case WatchIgnore(:final message):
+          if (message.isNotEmpty) stdout.writeln('→ $message');
+        case WatchResume():
+          await c.post('/meetings/$id/resume');
+          stdout.writeln('→ 재개했어요.');
+        case WatchRejoin(:final memberId):
+          await c.post('/meetings/$id/members/${Uri.encodeComponent(memberId)}/resume');
+          stdout.writeln('→ $memberId 다시 참여.');
+        case WatchAskReopen():
           stdout.writeln('→ 회의가 이미 끝났어요. 이 지시로 결론을 다시 쓸까요? (y = 다시 쓰기, 그 밖 = 취소)');
-          continue;
-        }
-        await c.post('/meetings/$id/interject', {'text': t});
-        stdout.writeln('→ 지시 접수: 다음 발언 전에 반영돼요.');
+        case WatchInterject(:final text):
+          await c.post('/meetings/$id/interject', {'text': text});
+          stdout.writeln('→ 지시 접수: 다음 발언 전에 반영돼요.');
       }
     } catch (e) {
       stdout.writeln('→ 실패: $e');

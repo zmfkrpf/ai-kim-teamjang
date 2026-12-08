@@ -108,4 +108,54 @@ void main() {
     expect(await adapter().perform(t), isA<Failed>());
     expect(File('${bin.path}/last_args').existsSync(), isFalse);
   });
+
+  test('작업 폴더 밖 접근을 막는 default 모드로 고정하고, 종량제 API 키 변수는 넘기지 않는다', () async {
+    final r = await AgyAdapter(setup: setup).perform(agyTask(const Duration(seconds: 10)));
+    expect(r, isA<Spoke>());
+    final args = File('${bin.path}/last_args').readAsStringSync();
+    expect(args, contains('--mode\ndefault'));
+    expect(args, isNot(contains('auto')));
+    // 이 시험 프로세스에 키 변수가 없을 수도 있으므로, 넘긴 환경에 키 이름이 하나도 없는지만 본다
+    final env = File('${bin.path}/last_env').readAsStringSync();
+    for (final k in AgyAdapter.scrubbedEnv) {
+      expect(env, isNot(contains('$k=')));
+    }
+  });
+
+  test('긴 회의록은 명령줄 대신 작업 폴더의 meeting.md로 넘긴다', () async {
+    final long = '긴 안건 ' * 3000; // 약 15,000자
+    final r = await adapter().perform(agyTask(const Duration(seconds: 10), agenda: long));
+    expect(r, isA<Spoke>());
+    final prompt = File('${bin.path}/last_prompt').readAsStringSync();
+    expect(prompt.length, lessThan(1000));
+    expect(prompt, contains('meeting.md'));
+    expect(File('${bin.path}/last_meeting').readAsStringSync(), contains(long.trim()));
+  });
+
+  test('구독 로그인이 아닌 방식, 넓은 허용 규칙, always-proceed면 실행하지 않는다', () async {
+    final dir = Directory('${home.path}/.gemini/antigravity-cli')..createSync(recursive: true);
+    final f = File('${dir.path}/settings.json');
+    for (final bad in [
+      '{"modelProvider": "gemini"}',
+      '{"permissions": {"allow": ["read_file(*)"]}}',
+      '{"toolPermission": "always-proceed"}',
+    ]) {
+      f.writeAsStringSync(bad);
+      setup.confirm(true);
+      expect(setup.ready, isFalse, reason: bad);
+      expect(await adapter().perform(agyTask(const Duration(seconds: 10))), isA<Unavailable>(), reason: bad);
+    }
+    expect(File('${bin.path}/last_args').existsSync(), isFalse);
+  });
+
+  test('계정이 바뀌면 기존 Never 확인을 다시 받는다', () async {
+    Directory('${home.path}/.gemini').createSync(recursive: true);
+    final accounts = File('${home.path}/.gemini/google_accounts.json')..writeAsStringSync('{"active": "a@example.com"}');
+    setup.confirm(true);
+    expect(setup.ready, isTrue);
+    expect(setup.activeAccount, 'a@example.com');
+    accounts.writeAsStringSync('{"active": "b@example.com"}');
+    expect(setup.ready, isFalse);
+    expect(setup.blocker, contains('다시 확인'));
+  });
 }

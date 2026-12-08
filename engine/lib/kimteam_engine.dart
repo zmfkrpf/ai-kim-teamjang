@@ -13,3 +13,4 @@ export 'src/server.dart';
 export 'src/store.dart';
 export 'src/turn_engine.dart';
 export 'src/vault.dart';
+export 'src/watch_input.dart';

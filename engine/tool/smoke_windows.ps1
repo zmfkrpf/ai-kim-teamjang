@@ -37,6 +37,14 @@ $self = & "$Out/kimteam.exe" self-test
 Write-Output $self
 if (-not ($self -match 'SELFTEST OK')) { throw 'DPAPI self-test failed' }
 
+# 1-b) agy 마감 시 프로세스 트리 종료 (가짜 agy.exe가 자식 ping을 띄운 뒤 대기)
+$fakeDir = "$env:RUNNER_TEMP\가짜 agy 폴더"
+New-Item -ItemType Directory -Force -Path $fakeDir | Out-Null
+& dart compile exe "$PSScriptRoot/fake_agy.dart" -o "$fakeDir/agy.exe"
+$agy = & "$Out/kimteam.exe" self-test-agy "$fakeDir/agy.exe"
+Write-Output $agy
+if (-not ($agy -match 'AGY SELFTEST OK')) { throw 'agy process-tree self-test failed' }
+
 # 2) 단일 실행
 Start-Process "$Out/kimteam-engine.exe"
 Start-Process "$Out/kimteam-engine.exe"

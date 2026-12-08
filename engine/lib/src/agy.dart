@@ -69,15 +69,83 @@ class AgySetup {
     return null;
   }
 
-  bool get confirmed => vault.has('agy_confirmed');
-  void confirm(bool yes) => yes ? vault.write('agy_confirmed', DateTime.now().toIso8601String()) : vault.delete('agy_confirmed');
+  String get _settingsPath => '$_gemini${_sep}antigravity-cli${_sep}settings.json';
+
+  Map<String, dynamic> _json(String path) {
+    try {
+      final f = File(path);
+      if (!f.existsSync()) return const {};
+      final j = jsonDecode(f.readAsStringSync());
+      return j is Map ? Map<String, dynamic>.from(j) : const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// 구독(Google 로그인) 경로가 아닌 설정이면 그 이유. 종량제 API 키·클라우드 프로젝트 경로로는 실행하지 않는다.
+  String? get notSubscriptionReason {
+    final s = _json(_settingsPath);
+    final provider = s['modelProvider'];
+    if (provider is String && provider.isNotEmpty && provider != 'google' && provider != 'oauth') {
+      return 'agy가 구독 로그인이 아닌 방식(modelProvider: $provider)으로 설정돼 있어요. 개인 Google 계정 로그인(Google OAuth)으로 바꿔 주세요';
+    }
+    if (s['useVertexAi'] == true || s['vertexai'] == true) return 'agy가 Google Cloud 프로젝트(종량제) 방식으로 설정돼 있어요';
+    return null;
+  }
+
+  /// 폴더 밖 접근을 넓게 허용하는 설정이면 그 이유 (회의 실행은 작업 폴더 안만 허용해야 한다)
+  String? get broadAccessReason {
+    final s = _json(_settingsPath);
+    if (s['toolPermission'] == 'always-proceed' || s['agentMode'] == 'always-proceed') {
+      return 'agy 도구 권한이 always-proceed(모두 자동 승인)로 설정돼 있어요. /config에서 request-review 또는 기본값으로 바꿔 주세요';
+    }
+    final perms = s['permissions'];
+    final allow = perms is Map ? perms['allow'] : null;
+    if (allow is List) {
+      for (final r in allow) {
+        final rule = '$r'.replaceAll(' ', '');
+        if (rule == 'read_file(*)' || rule == 'write_file(*)' || rule.startsWith('command(*') || rule == 'unsandboxed(*)') {
+          return 'agy 권한 설정에 넓은 허용 규칙($r)이 있어요. 회의 실행이 폴더 밖 파일에 닿을 수 있어 실행하지 않아요';
+        }
+      }
+    }
+    return null;
+  }
+
+  /// 확인이 묶이는 인증 상태: 실행 파일 + 인증 방식 + (알 수 있으면) 활성 계정.
+  /// 바뀌면 기존 Never 확인을 다시 받는다.
+  String get authFingerprint {
+    final s = _json(_settingsPath);
+    final accounts = _json('$_gemini${_sep}google_accounts.json');
+    return jsonEncode({'exe': executable ?? '', 'provider': s['modelProvider'] ?? 'oauth', 'account': accounts['active'] ?? ''});
+  }
+
+  /// 화면 표시용 활성 계정 (알 수 없으면 null)
+  String? get activeAccount {
+    final a = _json('$_gemini${_sep}google_accounts.json')['active'];
+    return a is String && a.isNotEmpty ? a : null;
+  }
+
+  bool get confirmed {
+    final raw = vault.read('agy_confirmed');
+    if (raw == null) return false;
+    try {
+      return jsonDecode(raw)['fingerprint'] == authFingerprint;
+    } catch (_) {
+      return false; // 예전 형식: 한 번 다시 확인
+    }
+  }
+
+  void confirm(bool yes) => yes
+      ? vault.write('agy_confirmed', jsonEncode({'fingerprint': authFingerprint, 'at': DateTime.now().toIso8601String()}))
+      : vault.delete('agy_confirmed');
 
   /// 실행할 수 없는 이유. 준비됐으면 null.
   String? get blocker {
     if (executable == null) return 'Antigravity CLI(agy)를 찾지 못했어요. 설치 후 agy를 한 번 실행해 로그인하고, kimteam.exe connect-agy 를 실행하세요';
-    final c = creditsOnReason;
+    final c = creditsOnReason ?? notSubscriptionReason ?? broadAccessReason;
     if (c != null) return c;
-    if (!confirmed) return 'Antigravity 크레딧 사용 끔(Never) 확인이 필요해요 (kimteam.exe connect-agy)';
+    if (!confirmed) return 'Antigravity 크레딧 사용 끔(Never) 확인이 필요해요. 계정이나 인증 방식이 바뀌었으면 다시 확인해야 해요 (kimteam.exe connect-agy)';
     return null;
   }
 
@@ -88,8 +156,20 @@ class AgySetup {
 class AgyAdapter implements Adapter {
   static const usageNotice = '이 회의의 Gemini(구독) 팀원은 Antigravity 구독 사용량을 씁니다. 한도에 닿으면 추가 결제 없이 멈춰요.';
 
-  /// 윈도우 명령줄 길이 한도(32767자)보다 여유 있게
-  static const maxPromptChars = 24000;
+  /// 이보다 긴 지시는 명령줄에 넣지 않고 작업 폴더의 meeting.md로 넘긴다 (윈도우 명령줄 한도 32767자)
+  static const inlinePromptChars = 12000;
+
+  /// 종량제 API·클라우드 경로로 빠지지 않도록 자식 프로세스에서 지우는 환경 변수
+  static const scrubbedEnv = {
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'GOOGLE_GENAI_API_KEY',
+    'GOOGLE_GENAI_USE_VERTEXAI',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'GOOGLE_CLOUD_PROJECT',
+    'GOOGLE_CLOUD_LOCATION',
+    'GCLOUD_PROJECT',
+  };
 
   final AgySetup setup;
   final String? model;
@@ -103,11 +183,11 @@ class AgyAdapter implements Adapter {
     final why = setup.blocker;
     if (why != null) return Unavailable(why);
     final exe = setup.executable!;
-    final prompt = 'AI김팀장 회의에 참석한 Gemini 팀원으로서 아래 과업을 한국어로 수행하세요. '
-        '파일을 만들거나 명령을 실행하지 말고 답변만 작성하세요.\n\n${task.instructions}';
-    if (prompt.length > maxPromptChars) {
-      return Failed('회의록이 너무 길어 agy에 넘길 수 없어요 (${prompt.length}자 > $maxPromptChars자)');
-    }
+    const head = 'AI김팀장 회의에 참석한 Gemini 팀원으로서 과업을 한국어로 수행하세요. '
+        '파일을 만들거나 고치지 말고, 명령을 실행하지 말고, 작업 폴더 밖 파일은 읽지 말고 답변만 작성하세요.';
+    // 짧으면 명령줄에 그대로, 길면 작업 폴더의 meeting.md를 읽게 한다 (작업 폴더 안 읽기는 default 모드에서 허용)
+    final inline = task.instructions.length <= inlinePromptChars;
+    final prompt = inline ? '$head\n\n${task.instructions}' : '$head\n\n과업 전문은 작업 폴더의 meeting.md 파일에 있어요. 그 파일만 읽고 지시에 따라 답하세요.';
 
     // 차례별 임시 격리 폴더: 이 차례의 지시문만 넣는다. 김팀장 데이터·DB·인증 경로는 넘기지 않는다.
     setup.paths.scratch.createSync(recursive: true);
@@ -125,10 +205,17 @@ class AgyAdapter implements Adapter {
         '--print-timeout',
         '${left.inSeconds.clamp(1, 3600)}s',
         '--sandbox',
+        // auto 모드는 작업 폴더 밖 파일 읽기를 자동 허용하므로, 작업 폴더 안만 허용되는 default 모드로 고정한다.
+        // 승인할 사람이 없는 헤드리스에서는 그 밖의 접근이 자동 거절된다.
+        '--mode',
+        'default',
         if (model != null) ...['--model', model!],
       ];
+      // 종량제 API 키·클라우드 변수는 넘기지 않는다
+      final childEnv = Map<String, String>.of(Platform.environment)..removeWhere((k, _) => scrubbedEnv.contains(k.toUpperCase()));
       // 셸 없이 인자 배열로 실행 (runInShell: false)
-      p = await Process.start(exe, args, workingDirectory: work.path, runInShell: false);
+      p = await Process.start(exe, args,
+          workingDirectory: work.path, runInShell: false, environment: childEnv, includeParentEnvironment: false);
       await p.stdin.close();
       final out = p.stdout.transform(utf8.decoder).join();
       final err = p.stderr.transform(utf8.decoder).join();

@@ -3,6 +3,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 mode="$(cat "$here/mode")"
 printf '%s' "$2" > "$here/last_prompt"
 pwd > "$here/last_cwd"
+env > "$here/last_env"
+cp meeting.md "$here/last_meeting" 2>/dev/null || true
 printf '%s\n' "$@" > "$here/last_args"
 case "$mode" in
   ok) printf '{"conversation_id":"c1","status":"SUCCESS","response":"Gemini 구독 답변입니다","num_turns":1}' ;;
