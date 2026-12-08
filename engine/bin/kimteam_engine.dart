@@ -284,7 +284,7 @@ Future<void> connectAgy(KimPaths paths) async {
     return;
   }
   stdout.writeln('2) agy 설정: AI 크레딧 사용 꺼짐, 구독 로그인 방식, 넓은 자동 허용 규칙 없음');
-  stdout.writeln('   ※ 회의 실행은 작업 폴더 안만 허용하는 default 모드로 고정하고, 종량제 API 키 변수는 넘기지 않아요.');
+  stdout.writeln('   ※ 회의 실행 때는 모든 도구(파일·명령·웹)를 금지하고 크레딧 사용을 끈 설정을 그 실행에만 적용해요. 종량제 API 키 변수도 넘기지 않아요.');
   stdout.writeln();
   stdout.writeln('3) 추가 결제를 막기 위해 직접 확인해 주세요.');
   stdout.writeln('   - agy 안에서 /config → Use AI Credits 가 off 인지');

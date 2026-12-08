@@ -156,8 +156,19 @@ class AgySetup {
 class AgyAdapter implements Adapter {
   static const usageNotice = '이 회의의 Gemini(구독) 팀원은 Antigravity 구독 사용량을 씁니다. 한도에 닿으면 추가 결제 없이 멈춰요.';
 
-  /// 이보다 긴 지시는 명령줄에 넣지 않고 작업 폴더의 meeting.md로 넘긴다 (윈도우 명령줄 한도 32767자)
-  static const inlinePromptChars = 12000;
+  /// 윈도우 명령줄 한도(32767자) 안에서 지시문에 쓸 수 있는 길이
+  static const maxPromptChars = 30000;
+
+  /// 이번 실행에만 적용되는 설정(--settings, 저장되지 않음): 모든 도구를 금지하고 크레딧 사용을 끈다.
+  /// 공식 규칙상 deny가 사용자의 allow보다 우선한다. 회의 발언은 도구 없이 답만 하면 된다.
+  /// (실기 확인: agy 1.5.26에서 폴더 밖 파일 읽기가 deny 규칙으로 차단되고 일반 질문에는 정상 답변)
+  static const sessionSettings = {
+    'useG1Credits': false,
+    'useAiCredits': false,
+    'permissions': {
+      'deny': ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'],
+    },
+  };
 
   /// 종량제 API·클라우드 경로로 빠지지 않도록 자식 프로세스에서 지우는 환경 변수
   static const scrubbedEnv = {
@@ -183,18 +194,19 @@ class AgyAdapter implements Adapter {
     final why = setup.blocker;
     if (why != null) return Unavailable(why);
     final exe = setup.executable!;
-    const head = 'AI김팀장 회의에 참석한 Gemini 팀원으로서 과업을 한국어로 수행하세요. '
-        '파일을 만들거나 고치지 말고, 명령을 실행하지 말고, 작업 폴더 밖 파일은 읽지 말고 답변만 작성하세요.';
-    // 짧으면 명령줄에 그대로, 길면 작업 폴더의 meeting.md를 읽게 한다 (작업 폴더 안 읽기는 default 모드에서 허용)
-    final inline = task.instructions.length <= inlinePromptChars;
-    final prompt = inline ? '$head\n\n${task.instructions}' : '$head\n\n과업 전문은 작업 폴더의 meeting.md 파일에 있어요. 그 파일만 읽고 지시에 따라 답하세요.';
+    const head = 'AI김팀장 회의에 참석한 Gemini 팀원으로서 아래 과업을 한국어로 수행하세요. '
+        '도구(파일·명령·웹)는 쓰지 말고 답변만 작성하세요.';
+    final prompt = '$head\n\n${task.instructions}';
+    if (prompt.length > maxPromptChars) {
+      // 긴 회의록 전달(표준 입력 방식)은 M3에서 다룬다
+      return Failed('회의록이 너무 길어 agy에 넘길 수 없어요 (${prompt.length}자 > $maxPromptChars자)');
+    }
 
     // 차례별 임시 격리 폴더: 이 차례의 지시문만 넣는다. 김팀장 데이터·DB·인증 경로는 넘기지 않는다.
     setup.paths.scratch.createSync(recursive: true);
     final work = setup.paths.scratch.createTempSync('turn-${task.turnId}-');
     Process? p;
     try {
-      File('${work.path}${Platform.pathSeparator}meeting.md').writeAsStringSync(task.instructions);
       final left = task.deadline == null ? const Duration(minutes: 5) : task.deadline!.difference(DateTime.now());
       if (left <= Duration.zero) return const Failed('마감 시각이 지나 agy를 실행하지 않았어요 (저장하지 않음)');
       final args = [
@@ -205,10 +217,10 @@ class AgyAdapter implements Adapter {
         '--print-timeout',
         '${left.inSeconds.clamp(1, 3600)}s',
         '--sandbox',
-        // auto 모드는 작업 폴더 밖 파일 읽기를 자동 허용하므로, 작업 폴더 안만 허용되는 default 모드로 고정한다.
-        // 승인할 사람이 없는 헤드리스에서는 그 밖의 접근이 자동 거절된다.
-        '--mode',
-        'default',
+        '--disable-slash-commands',
+        // 이번 실행에만: 모든 도구 금지 + 크레딧 사용 끔 (사용자의 agy 기본 설정은 바꾸지 않음)
+        '--settings',
+        jsonEncode(sessionSettings),
         if (model != null) ...['--model', model!],
       ];
       // 종량제 API 키·클라우드 변수는 넘기지 않는다

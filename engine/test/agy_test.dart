@@ -2,6 +2,7 @@
 @TestOn('linux || mac-os')
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:kimteam_engine/kimteam_engine.dart';
@@ -109,27 +110,27 @@ void main() {
     expect(File('${bin.path}/last_args').existsSync(), isFalse);
   });
 
-  test('작업 폴더 밖 접근을 막는 default 모드로 고정하고, 종량제 API 키 변수는 넘기지 않는다', () async {
+  test('이번 실행에만 모든 도구를 금지하고 크레딧을 끄는 설정을 넘기며, 종량제 API 키 변수는 넘기지 않는다', () async {
     final r = await AgyAdapter(setup: setup).perform(agyTask(const Duration(seconds: 10)));
     expect(r, isA<Spoke>());
-    final args = File('${bin.path}/last_args').readAsStringSync();
-    expect(args, contains('--mode\ndefault'));
-    expect(args, isNot(contains('auto')));
-    // 이 시험 프로세스에 키 변수가 없을 수도 있으므로, 넘긴 환경에 키 이름이 하나도 없는지만 본다
+    final args = File('${bin.path}/last_args').readAsStringSync().split('\n');
+    final i = args.indexOf('--settings');
+    expect(i, greaterThan(0));
+    final settings = jsonDecode(args[i + 1]) as Map;
+    expect(settings['useG1Credits'], isFalse);
+    expect((settings['permissions'] as Map)['deny'], containsAll(['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)']));
+    expect(args, contains('--disable-slash-commands'));
+    expect(args, isNot(contains('--mode'))); // agy 1.5.26에는 default 모드가 없다 (auto로 떨어짐)
     final env = File('${bin.path}/last_env').readAsStringSync();
     for (final k in AgyAdapter.scrubbedEnv) {
       expect(env, isNot(contains('$k=')));
     }
   });
 
-  test('긴 회의록은 명령줄 대신 작업 폴더의 meeting.md로 넘긴다', () async {
-    final long = '긴 안건 ' * 3000; // 약 15,000자
-    final r = await adapter().perform(agyTask(const Duration(seconds: 10), agenda: long));
-    expect(r, isA<Spoke>());
-    final prompt = File('${bin.path}/last_prompt').readAsStringSync();
-    expect(prompt.length, lessThan(1000));
-    expect(prompt, contains('meeting.md'));
-    expect(File('${bin.path}/last_meeting').readAsStringSync(), contains(long.trim()));
+  test('명령줄 한도를 넘는 회의록은 실행하지 않는다', () async {
+    final long = '긴 안건 ' * 6000; // 약 30,000자 초과
+    expect(await adapter().perform(agyTask(const Duration(seconds: 10), agenda: long)), isA<Failed>());
+    expect(File('${bin.path}/last_args').existsSync(), isFalse);
   });
 
   test('구독 로그인이 아닌 방식, 넓은 허용 규칙, always-proceed면 실행하지 않는다', () async {
