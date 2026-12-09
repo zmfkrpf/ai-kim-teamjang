@@ -41,9 +41,10 @@ class McpConnector {
       '사용자가 회의를 요청하면 start_meeting을 호출하세요. 도구 결과의 [다음 행동]을 사용자에게 묻지 말고 그대로 이어서 수행하세요. '
       '당신 차례면 발언을 작성해 submit_turn_and_wait를, 진행 중이면 wait_next를 바로 호출합니다. '
       '회의 도중 사용자가 새 지시를 주면 add_instruction으로 전달하세요. '
-      '사용자가 "김팀장 회의 ID <id> 이어서 진행해"라고 보내면 김팀장 앱에서 만든 회의에 참여하라는 뜻이니 wait_next(meeting_id=<id>)를 바로 호출하세요.';
+      '사용자 메시지에 "김팀장 회의 ID <id>"가 들어 있으면(예: "김팀장 회의 ID <id> 에 참여해 주세요 — …") 김팀장 앱에서 만든 회의에 참여하라는 뜻이니, '
+      '지시로 넣지 말고 wait_next(meeting_id=<id>)를 바로 호출하세요.';
 
-  static final _join = RegExp(r'김팀장\s*회의\s*ID\s*\S+\s*이어서');
+  static final _join = RegExp(r'김팀장\s*회의\s*ID\s*[A-Za-z0-9]+');
   static final _cont = RegExp(r'^(회의\s*)?(계속|이어서)\s*(진행|참여)?\s*(해|하자|해줘|해 줘|해주세요|해 주세요)?\s*[.!~]*$');
 
   /// 회의 내용이 아니라 '참여·계속' 요청인지 (지시로 넣으면 안 되는 말)
@@ -80,7 +81,7 @@ class McpConnector {
         },
         {
           'name': 'wait_next',
-          'description': '다른 AI가 아직 발언 중일 때 결과를 다시 기다립니다 (새 요청을 보내지 않고 같은 작업의 결과만 조회). 김팀장 앱에서 만든 회의에 참여할 때("김팀장 회의 ID … 이어서 진행해")도 이 도구로 시작합니다.',
+          'description': '다른 AI가 아직 발언 중일 때 결과를 다시 기다립니다 (새 요청을 보내지 않고 같은 작업의 결과만 조회). 김팀장 앱에서 만든 회의에 참여할 때("김팀장 회의 ID …" 참여 문구)도 이 도구로 시작합니다.',
           'inputSchema': {
             'type': 'object',
             'properties': {

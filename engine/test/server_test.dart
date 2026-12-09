@@ -125,7 +125,7 @@ void main() {
     expect(text(r), contains('후속 질문 대기')); // Gemini가 PM이라 결론까지 자동
     final after = await client.get('/meetings/$id');
     expect([for (final e in after['entries']) if (e['kind'] == 'conclusion') e].length, 1);
-    expect(McpConnector.instructions, contains('이어서 진행해'));
+    expect(McpConnector.instructions, contains('김팀장 회의 ID'));
   });
 
   test('엔진을 다시 열어도 같은 회의의 진행 상태와 접수된 지시가 그대로 복구된다', () async {
@@ -201,7 +201,7 @@ void main() {
   });
 
   test('참여·계속 문구 판별', () {
-    for (final t in ['김팀장 회의 ID mmxg23njf9y 이어서 진행해', '회의 계속 진행해', '계속 진행해', '이어서 진행해 주세요', '계속해']) {
+    for (final t in ['김팀장 회의 ID mmxg23njf9y 이어서 진행해', "김팀장 회의 ID mmxg23njf9y 에 참여해 주세요 — '출장 비용 비교' (참가자 GPT·Claude·Gemini, PM Claude)", '회의 계속 진행해', '계속 진행해', '이어서 진행해 주세요', '계속해']) {
       expect(McpConnector.isJoinPhrase(t), isTrue, reason: t);
     }
     for (final t in ['비용은 월 단위로 비교', '계속 진행하되 B안 위주로', 'B안에 청소비를 넣으면?']) {

@@ -27,7 +27,7 @@ class BossKimApp extends StatelessWidget {
         builder: (context, child) => ColoredBox(
           color: ground,
           child: Center(
-            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: child),
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 980), child: child),
           ),
         ),
         home: const KimHomeScreen(),

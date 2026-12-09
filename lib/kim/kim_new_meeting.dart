@@ -1,4 +1,6 @@
 // M3 새 회의: 안건 · 라운드 · 참여 AI · PM(결론 담당, 맨 먼저 발언)
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
 import '../ui_common.dart';
@@ -20,6 +22,8 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
   late bool _gem;
   String _pm = 'host';
   bool _busy = false;
+  // 이 화면에서 만드는 회의 하나에 붙는 요청 ID (연타·재시도해도 회의는 한 번만 생김)
+  final String _requestId = '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1 << 32).toRadixString(36)}';
   String? _error;
 
   bool get _gptOk => widget.readiness['gpt'] == true;
@@ -63,6 +67,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
     try {
       final v = await KimEngine.i.post('/meetings', {
         'agenda': agenda,
+        'requestId': _requestId,
         'rounds': _rounds,
         'members': [for (final p in ordered) {'kind': p.$1, 'name': p.$2}],
         if (_gemKind == 'gemini' && _gem) 'notices': ['이 회의의 Gemini는 무료 키를 써요. 개인·민감 정보는 넣지 마세요.'],
@@ -139,6 +144,12 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
         const SizedBox(height: 16),
         if (_error != null) ...[NoteBox(_error!, warn: true, icon: Icons.error_outline), const SizedBox(height: 12)],
         FilledButton(onPressed: _busy ? null : _create, child: Text(_busy ? '만드는 중…' : '회의 시작')),
+        if (_claude)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 8, 4, 0),
+            child: Text('회의를 시작하면 Claude 데스크톱이 열려요. 미리 입력된 참여 문구를 한 번 보내면, 이후는 김팀장에서 이어 가요.',
+                style: TextStyle(fontSize: 13, color: muted, height: 1.45)),
+          ),
       ]),
     );
   }
