@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'board.dart';
+import 'kim/kim_home.dart';
 import 'models.dart';
 import 'store.dart';
 import 'ui_common.dart';
@@ -29,7 +30,7 @@ class BossKimApp extends StatelessWidget {
             child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: child),
           ),
         ),
-        home: const HomeScreen(),
+        home: const KimHomeScreen(),
       );
 }
 
