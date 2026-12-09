@@ -157,6 +157,58 @@ void main() {
     c.close();
   });
 
+  test('참여 문구나 "계속 진행해"를 지시 도구로 보내도 지시로 넣지 않고 Claude 차례를 준다 (build-33 실기)', () async {
+    await boot();
+    final v = await client.post('/meetings', {
+      'agenda': '대관안 비교',
+      'rounds': 1,
+      'members': [
+        {'kind': 'host', 'name': 'Claude'},
+        {'kind': 'gemini', 'name': 'Gemini'},
+      ],
+    });
+    final id = v['id'];
+    final m = mcp();
+    var r = await m.call('add_instruction', {'meeting_id': id, 'text': '김팀장 회의 ID $id 이어서 진행해'});
+    var s = r['structuredContent'] as Map<String, dynamic>;
+    expect(s['status'], 'waitingHost');
+    expect(s['turn_id'], isNotNull);
+    r = await m.call('add_instruction', {'meeting_id': id, 'text': '회의 계속 진행해'});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    expect(s['status'], 'waitingHost');
+    var now = await client.get('/meetings/$id');
+    expect(now['pendingInterjections'], isEmpty);
+    expect([for (final e in now['entries']) if (e['kind'] == 'interjection') e], isEmpty);
+
+    // 진짜 지시는 접수하고, 바로 Claude 차례를 돌려준다
+    r = await m.call('add_instruction', {'meeting_id': id, 'text': '비용은 월 단위로 비교'});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    expect(s['status'], 'waitingHost');
+    expect(text(r), contains('비용은 월 단위로 비교'));
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': 'Claude 의견'});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': '결론'});
+    expect(text(r), contains('후속 질문 대기'));
+    now = await client.get('/meetings/$id');
+    expect([for (final e in now['entries']) if (e['kind'] == 'interjection') e].length, 1);
+
+    // 결론 뒤 지시 도구로 온 질문은 후속 질문으로 새 라운드를 연다
+    r = await m.call('add_instruction', {'meeting_id': id, 'text': 'B안에 청소비 3만 원을 더하면?'});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    expect(s['status'], 'waitingHost');
+    now = await client.get('/meetings/$id');
+    expect(now['followUps'], 1);
+  });
+
+  test('참여·계속 문구 판별', () {
+    for (final t in ['김팀장 회의 ID mmxg23njf9y 이어서 진행해', '회의 계속 진행해', '계속 진행해', '이어서 진행해 주세요', '계속해']) {
+      expect(McpConnector.isJoinPhrase(t), isTrue, reason: t);
+    }
+    for (final t in ['비용은 월 단위로 비교', '계속 진행하되 B안 위주로', 'B안에 청소비를 넣으면?']) {
+      expect(McpConnector.isJoinPhrase(t), isFalse, reason: t);
+    }
+  });
+
   test('결론 뒤 대기는 정해진 횟수가 지나면 스스로 끝난다', () async {
     await boot();
     final m = McpConnector(engine: () async => client, waitStep: const Duration(seconds: 1), maxPolls: 3, idleMax: 2);

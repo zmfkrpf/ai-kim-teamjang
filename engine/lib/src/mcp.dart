@@ -43,6 +43,12 @@ class McpConnector {
       '회의 도중 사용자가 새 지시를 주면 add_instruction으로 전달하세요. '
       '사용자가 "김팀장 회의 ID <id> 이어서 진행해"라고 보내면 김팀장 앱에서 만든 회의에 참여하라는 뜻이니 wait_next(meeting_id=<id>)를 바로 호출하세요.';
 
+  static final _join = RegExp(r'김팀장\s*회의\s*ID\s*\S+\s*이어서');
+  static final _cont = RegExp(r'^(회의\s*)?(계속|이어서)\s*(진행|참여)?\s*(해|하자|해줘|해 줘|해주세요|해 주세요)?\s*[.!~]*$');
+
+  /// 회의 내용이 아니라 '참여·계속' 요청인지 (지시로 넣으면 안 되는 말)
+  static bool isJoinPhrase(String t) => _join.hasMatch(t) || _cont.hasMatch(t.trim());
+
   List<Map<String, dynamic>> get tools => [
         {
           'name': 'start_meeting',
@@ -232,8 +238,20 @@ class McpConnector {
           return _render(w);
         case 'add_instruction':
           final id = '${args['meeting_id']}';
-          final v = await c.post('/meetings/$id/interject', {'text': args['text']});
-          final r = _render(v, prefix: '[확인] 지시를 접수했어요. 다음 발언 전에 모두에게 반영돼요.\n\n');
+          final said = '${args['text'] ?? ''}'.trim();
+          if (isJoinPhrase(said)) {
+            // 앱의 참여 문구나 '계속 진행해'는 회의 내용 지시가 아니라 참여 요청이다: 지시로 넣지 않고 차례를 받는다
+            _polls[id] = 0;
+            final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
+            return _render(w, prefix: '[확인] 회의 참여 요청이라 지시로 넣지 않았어요. 아래 상태대로 이어서 진행하세요.\n\n');
+          }
+          // 끝난 회의면 후속 질문으로 새 라운드를 열고, 진행 중이면 지시로 접수한다
+          await c.post('/meetings/$id/followup', {'text': said});
+          _doneSeen.remove(id);
+          _idle.remove(id);
+          _polls[id] = 0;
+          final v = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
+          final r = _render(v, prefix: '[확인] 지시를 접수했어요. 다음 발언부터 모두에게 반영돼요.\n\n');
           (r['structuredContent'] as Map<String, dynamic>?)?['board'] = v;
           return r;
         case 'show_board':
