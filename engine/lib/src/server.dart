@@ -17,6 +17,9 @@ typedef AdapterFactory = Adapter? Function(String kind, String memberId);
 class EngineServer {
   final Store store;
   final AdapterFactory adapterFor;
+
+  /// 팀원 종류별로 지금 쓸 수 없는 이유 (화면 안내용, 없으면 null)
+  final String? Function(String kind)? whyNotReady;
   final DateTime Function() now;
   final void Function(String line)? log;
 
@@ -47,6 +50,7 @@ class EngineServer {
     this.idleGrace = const Duration(seconds: 45),
     this.adapterTimeout = const Duration(seconds: 150),
     this.onIdleExit,
+    this.whyNotReady,
   }) : now = now ?? DateTime.now {
     final r = Random.secure();
     token = List.generate(32, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
@@ -300,7 +304,10 @@ class EngineServer {
           out = {'ok': true, 'pid': pid};
         case ('GET', ['readiness']):
           // 어떤 AI 팀원을 지금 회의에 넣을 수 있는지 (모델 호출 없이 연결 정보만 확인)
-          out = {for (final k in const ['gpt', 'agy', 'gemini']) k: adapterFor(k, '$k:probe') != null};
+          out = {
+            for (final k in const ['gpt', 'agy', 'gemini']) k: adapterFor(k, '$k:probe') != null,
+            'why': {for (final k in const ['gpt', 'agy', 'gemini']) k: whyNotReady?.call(k)},
+          };
         case ('POST', ['hello']):
           out = {'ok': true};
         case ('POST', ['bye']):

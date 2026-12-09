@@ -63,7 +63,8 @@ class AgySetup {
             m is Map && (m['useG1Credits'] == true || m['useAiCredits'] == true || (m['userSettings'] is Map && on(m['userSettings'])));
         if (on(j)) return 'agy 설정에서 AI 크레딧 사용이 켜져 있어요 ($p). agy에서 /config → Use AI Credits를 끄세요';
       } catch (_) {
-        // 읽을 수 없는 설정은 건너뛴다 (agy 기본값은 꺼짐)
+        // 판별할 수 없으면 실행하지 않는다 (fail-closed)
+        return 'agy 설정 파일을 읽을 수 없어 크레딧·인증 설정을 확인할 수 없어요 ($p). 파일을 고치거나 agy /config로 다시 저장해 주세요';
       }
     }
     return null;
@@ -71,20 +72,33 @@ class AgySetup {
 
   String get _settingsPath => '$_gemini${_sep}antigravity-cli${_sep}settings.json';
 
-  Map<String, dynamic> _json(String path) {
+  /// 파일이 없으면 빈 설정, 있는데 읽을 수 없으면 null (판별 불가 → 실행하지 않음)
+  Map<String, dynamic>? _json(String path) {
+    final f = File(path);
+    if (!f.existsSync()) return const {};
     try {
-      final f = File(path);
-      if (!f.existsSync()) return const {};
       final j = jsonDecode(f.readAsStringSync());
-      return j is Map ? Map<String, dynamic>.from(j) : const {};
+      return j is Map ? Map<String, dynamic>.from(j) : null;
     } catch (_) {
-      return const {};
+      return null;
     }
+  }
+
+  static bool _truthy(String? v) => v != null && const {'1', 'true', 'yes', 'on'}.contains(v.trim().toLowerCase());
+
+  /// Google Cloud ADC(종량제 클라우드 인증) 사용이 켜져 있으면 그 이유
+  String? get adcReason {
+    if (_truthy(env['AGY_ADC_AUTH'])) {
+      return 'AGY_ADC_AUTH가 켜져 있어 agy가 Google Cloud 인증(종량제)을 쓸 수 있어요. 구독 경로만 쓰도록 이 환경 변수를 끄세요';
+    }
+    return null;
   }
 
   /// 구독(Google 로그인) 경로가 아닌 설정이면 그 이유. 종량제 API 키·클라우드 프로젝트 경로로는 실행하지 않는다.
   String? get notSubscriptionReason {
     final s = _json(_settingsPath);
+    if (s == null) return 'agy 설정 파일을 읽을 수 없어 인증 방식을 확인할 수 없어요 ($_settingsPath)';
+    if (s['useAdc'] == true || s['adcAuth'] == true) return 'agy가 Google Cloud 인증(ADC)을 쓰도록 설정돼 있어요';
     final provider = s['modelProvider'];
     if (provider is String && provider.isNotEmpty && provider != 'google' && provider != 'oauth') {
       return 'agy가 구독 로그인이 아닌 방식(modelProvider: $provider)으로 설정돼 있어요. 개인 Google 계정 로그인(Google OAuth)으로 바꿔 주세요';
@@ -96,6 +110,7 @@ class AgySetup {
   /// 폴더 밖 접근을 넓게 허용하는 설정이면 그 이유 (회의 실행은 작업 폴더 안만 허용해야 한다)
   String? get broadAccessReason {
     final s = _json(_settingsPath);
+    if (s == null) return 'agy 설정 파일을 읽을 수 없어 권한 설정을 확인할 수 없어요 ($_settingsPath)';
     if (s['toolPermission'] == 'always-proceed' || s['agentMode'] == 'always-proceed') {
       return 'agy 도구 권한이 always-proceed(모두 자동 승인)로 설정돼 있어요. /config에서 request-review 또는 기본값으로 바꿔 주세요';
     }
@@ -115,16 +130,19 @@ class AgySetup {
   /// 확인이 묶이는 인증 상태: 실행 파일 + 인증 방식 + (알 수 있으면) 활성 계정.
   /// 바뀌면 기존 Never 확인을 다시 받는다.
   String get authFingerprint {
-    final s = _json(_settingsPath);
-    final accounts = _json('$_gemini${_sep}google_accounts.json');
+    final s = _json(_settingsPath) ?? const {};
+    final accounts = _json('$_gemini${_sep}google_accounts.json') ?? const {};
     return jsonEncode({'exe': executable ?? '', 'provider': s['modelProvider'] ?? 'oauth', 'account': accounts['active'] ?? ''});
   }
 
   /// 화면 표시용 활성 계정 (알 수 없으면 null)
   String? get activeAccount {
-    final a = _json('$_gemini${_sep}google_accounts.json')['active'];
+    final a = (_json('$_gemini${_sep}google_accounts.json') ?? const {})['active'];
     return a is String && a.isNotEmpty ? a : null;
   }
+
+  /// 개인 계정·플랜 확인 근거: 계정 파일로 확인했는지, 사용자 확인에만 의존하는지
+  String get accountBasis => activeAccount != null ? '계정 파일 기준 ($activeAccount)' : '사용자 확인 기준 (계정 파일 없음 — 계정이 바뀌어도 김팀장이 감지하지 못해요)';
 
   bool get confirmed {
     final raw = vault.read('agy_confirmed');
@@ -143,7 +161,7 @@ class AgySetup {
   /// 실행할 수 없는 이유. 준비됐으면 null.
   String? get blocker {
     if (executable == null) return 'Antigravity CLI(agy)를 찾지 못했어요. 설치 후 agy를 한 번 실행해 로그인하고, kimteam.exe connect-agy 를 실행하세요';
-    final c = creditsOnReason ?? notSubscriptionReason ?? broadAccessReason;
+    final c = adcReason ?? creditsOnReason ?? notSubscriptionReason ?? broadAccessReason;
     if (c != null) return c;
     if (!confirmed) return 'Antigravity 크레딧 사용 끔(Never) 확인이 필요해요. 계정이나 인증 방식이 바뀌었으면 다시 확인해야 해요 (kimteam.exe connect-agy)';
     return null;
@@ -180,6 +198,8 @@ class AgyAdapter implements Adapter {
     'GOOGLE_CLOUD_PROJECT',
     'GOOGLE_CLOUD_LOCATION',
     'GCLOUD_PROJECT',
+    'AGY_ADC_AUTH',
+    'CLOUDSDK_CONFIG',
   };
 
   final AgySetup setup;

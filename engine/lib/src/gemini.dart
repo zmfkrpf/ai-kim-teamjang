@@ -8,6 +8,15 @@ import 'vault.dart';
 
 /// Gemini 무료 키 어댑터. 결제 계정이 없는 무료 키라 구조적으로 과금되지 않는다.
 /// 무료 키로 보낸 내용은 구글의 모델 개선에 쓰일 수 있으므로 회의 시작 전에 알린다.
+/// 사용자가 직접 고른 Gemini 경로: 'agy'(구독) 또는 'key'(무료 키). 고르지 않았으면 null → Gemini 팀원 없음.
+/// 한쪽이 준비되지 않아도 다른 쪽으로 자동 전환하지 않는다.
+String? geminiRoute(Vault v) {
+  final r = v.read('gemini_route');
+  return r == 'agy' || r == 'key' ? r : null;
+}
+
+void setGeminiRoute(Vault v, String route) => v.write('gemini_route', route);
+
 /// 회의에 쓸 수 있는 Gemini 키가 있는지: 키가 있고, 사용자가 무료 등급·결제 미연결을 확인했어야 한다.
 /// 구버전에서 확인 없이 등록한 키는 확인 전까지 생성 요청에 쓰지 않는다.
 bool geminiKeyUsable(Vault vault) => vault.has('gemini_key') && vault.has('gemini_free_confirmed');

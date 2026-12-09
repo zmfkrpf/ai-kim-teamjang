@@ -168,4 +168,47 @@ void main() {
     expect(AgyAdapter.sessionSettings.containsKey('useAiCredits'), isFalse);
     expect(AgyAdapter.sessionSettings['useG1Credits'], isFalse);
   });
+
+  test('Google Cloud 인증(AGY_ADC_AUTH)이 켜져 있거나 설정 파일이 깨져 있으면 모델 호출 0건', () async {
+    final adc = AgySetup(paths, env: {...setup.env, 'AGY_ADC_AUTH': 'true'});
+    adc.confirm(true);
+    expect(adc.ready, isFalse);
+    expect(adc.blocker, contains('AGY_ADC_AUTH'));
+    expect(await AgyAdapter(setup: adc).perform(agyTask(const Duration(seconds: 10))), isA<Unavailable>());
+    expect(File('${bin.path}/last_args').existsSync(), isFalse);
+
+    Directory('${home.path}/.gemini/antigravity-cli').createSync(recursive: true);
+    File('${home.path}/.gemini/antigravity-cli/settings.json').writeAsStringSync('{ 깨진 json');
+    setup.confirm(true);
+    expect(setup.ready, isFalse);
+    expect(setup.blocker, contains('읽을 수 없'));
+    expect(await adapter().perform(agyTask(const Duration(seconds: 10))), isA<Unavailable>());
+    expect(File('${bin.path}/last_args').existsSync(), isFalse);
+    expect(AgyAdapter.scrubbedEnv, contains('AGY_ADC_AUTH'));
+  });
+
+  test('계정 파일이 없으면 개인 계정·플랜 확인이 사용자 확인 기준임을 표시한다', () {
+    expect(setup.activeAccount, isNull);
+    expect(setup.accountBasis, contains('사용자 확인 기준'));
+  });
+
+  test('사용자 취소: 실행 중인 agy와 자식 프로세스를 끝내고, 저장 0·재호출 0', () async {
+    mode('hang');
+    final task = agyTask(const Duration(seconds: 30));
+    final run = adapter().perform(task);
+    // 자식 프로세스가 실제로 뜰 때까지 기다린 뒤 취소
+    final childFile = File('${bin.path}/child_pid');
+    for (var i = 0; i < 50 && !childFile.existsSync(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(childFile.existsSync(), isTrue);
+    task.cancel();
+    final r = await run;
+    expect(r, isA<Uncertain>());
+    final child = int.parse(childFile.readAsStringSync().trim());
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(Directory('/proc/$child').existsSync() && File('/proc/$child/stat').readAsStringSync().split(' ')[2] != 'Z', isFalse);
+    expect(paths.scratch.listSync(), isEmpty);
+    expect(File('${bin.path}/last_args').readAsStringSync().isNotEmpty, isTrue); // 실행은 1회뿐
+  });
 }

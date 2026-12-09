@@ -158,12 +158,14 @@ class McpConnector {
         case 'start_meeting':
           final ready = Map<String, dynamic>.from(await c.get('/readiness'));
           final gpt = ready['gpt'] == true;
-          // Gemini는 구독(agy)이 준비됐으면 그쪽을, 아니면 무료 키를 쓴다
+          // Gemini는 사용자가 고른 경로(구독 agy 또는 무료 키)만 쓴다. 준비 안 된 쪽 대신 다른 쪽으로 자동 전환하지 않는다.
           final agy = ready['agy'] == true;
           final gemini = !agy && ready['gemini'] == true;
+          final why = ready['why'] is Map ? ready['why'] as Map : const {};
+          String? geminiWhy() => agy || gemini ? null : (why['agy'] ?? why['gemini']) as String?;
           if (!gpt && !gemini && !agy) {
             return _text('[멈춤] 회의에 참여할 AI 팀원이 연결되어 있지 않아요. 사용자에게 아래를 알리고 멈추세요. 다른 AI의 발언을 대신 쓰지 마세요.\n'
-                '- Gemini: 명령창에서 kimteam.exe set-gemini-key\n- GPT: 명령창에서 kimteam.exe connect-gpt',
+                '- GPT: ${why['gpt'] ?? '명령창에서 kimteam.exe connect-gpt'}\n- Gemini: ${geminiWhy() ?? '명령창에서 kimteam.exe connect-agy 또는 set-gemini-key'}',
                 error: true);
           }
           final v = await c.post('/meetings', {
@@ -180,7 +182,9 @@ class McpConnector {
           final id = v['id'] as String;
           final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
           final board = uiSupported ? '[보드] 사용자가 진행을 볼 수 있게 show_board(meeting_id="$id")를 먼저 한 번 호출한 뒤 아래 행동을 이어가세요.\n' : '';
-          final notice = gemini ? '[알림] ${GeminiAdapter.dataUseNotice} (사용자에게 한 줄로 전해 주세요)\n' : '';
+          final gw = geminiWhy();
+          final notice = (gemini ? '[알림] ${GeminiAdapter.dataUseNotice} (사용자에게 한 줄로 전해 주세요)\n' : '') +
+              (gw != null ? '[알림] Gemini는 이번 회의에서 빠졌어요: $gw (사용자에게 한 줄로 전해 주세요)\n' : '');
           return _render(w, prefix: '$notice회의 ID: $id\n$board\n');
         case 'submit_turn_and_wait':
           final id = '${args['meeting_id']}';

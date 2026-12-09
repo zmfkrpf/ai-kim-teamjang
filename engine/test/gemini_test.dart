@@ -146,6 +146,19 @@ void main() {
     expect(geminiKeyUsable(v), isFalse);
     dir.deleteSync(recursive: true);
   });
+
+  test('Gemini 경로는 사용자가 고른 것만: 고르지 않았으면 없음, agy를 고르면 무료 키로 자동 전환하지 않는다', () {
+    final dir = Directory.systemTemp.createTempSync('kim-route');
+    final v = Vault(KimPaths(dir));
+    expect(geminiRoute(v), isNull);
+    setGeminiRoute(v, 'agy');
+    expect(geminiRoute(v), 'agy');
+    setGeminiRoute(v, 'key');
+    expect(geminiRoute(v), 'key');
+    v.write('gemini_route', '이상한 값');
+    expect(geminiRoute(v), isNull);
+    dir.deleteSync(recursive: true);
+  });
 }
 
 /// 연결(openUrl)이 늦게 열리는 공급자

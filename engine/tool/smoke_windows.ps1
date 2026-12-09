@@ -44,6 +44,11 @@ New-Item -ItemType Directory -Force -Path $fakeDir | Out-Null
 $agy = & "$Out/kimteam.exe" self-test-agy "$fakeDir/agy.exe"
 Write-Output $agy
 if (-not ($agy -match 'AGY SELFTEST OK')) { throw 'agy process-tree self-test failed' }
+$env:KIMTEAM_SELFTEST_CANCEL = '1'
+$agyc = & "$Out/kimteam.exe" self-test-agy "$fakeDir/agy.exe"
+Remove-Item Env:KIMTEAM_SELFTEST_CANCEL
+Write-Output $agyc
+if (-not ($agyc -match 'AGY SELFTEST OK \(CANCEL\)')) { throw 'agy user-cancel self-test failed' }
 
 # 2) 단일 실행
 Start-Process "$Out/kimteam-engine.exe"
