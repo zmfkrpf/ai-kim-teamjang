@@ -106,6 +106,28 @@ void main() {
     expect(v['closed'], isTrue);
   });
 
+  test('앱에서 만든 회의에 Claude가 wait_next 한 번으로 참여한다 (딥링크 동선)', () async {
+    await boot();
+    final v = await client.post('/meetings', {
+      'agenda': '앱에서 만든 회의',
+      'rounds': 1,
+      'members': [
+        {'kind': 'gemini', 'name': 'Gemini'},
+        {'kind': 'host', 'name': 'Claude'},
+      ],
+    });
+    final id = v['id'];
+    final m = mcp();
+    var r = await m.call('wait_next', {'meeting_id': id});
+    var s = r['structuredContent'] as Map<String, dynamic>;
+    expect(s['status'], 'waitingHost');
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': 'Claude 의견'});
+    expect(text(r), contains('후속 질문 대기')); // Gemini가 PM이라 결론까지 자동
+    final after = await client.get('/meetings/$id');
+    expect([for (final e in after['entries']) if (e['kind'] == 'conclusion') e].length, 1);
+    expect(McpConnector.instructions, contains('이어서 진행해'));
+  });
+
   test('결론 뒤 대기는 정해진 횟수가 지나면 스스로 끝난다', () async {
     await boot();
     final m = McpConnector(engine: () async => client, waitStep: const Duration(seconds: 1), maxPolls: 3, idleMax: 2);

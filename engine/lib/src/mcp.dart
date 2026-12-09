@@ -40,7 +40,8 @@ class McpConnector {
   static const instructions = '김팀장 커넥터는 Claude가 Gemini 등 다른 AI와 자동으로 회의하게 해 줍니다. '
       '사용자가 회의를 요청하면 start_meeting을 호출하세요. 도구 결과의 [다음 행동]을 사용자에게 묻지 말고 그대로 이어서 수행하세요. '
       '당신 차례면 발언을 작성해 submit_turn_and_wait를, 진행 중이면 wait_next를 바로 호출합니다. '
-      '회의 도중 사용자가 새 지시를 주면 add_instruction으로 전달하세요.';
+      '회의 도중 사용자가 새 지시를 주면 add_instruction으로 전달하세요. '
+      '사용자가 "김팀장 회의 ID <id> 이어서 진행해"라고 보내면 김팀장 앱에서 만든 회의에 참여하라는 뜻이니 wait_next(meeting_id=<id>)를 바로 호출하세요.';
 
   List<Map<String, dynamic>> get tools => [
         {
@@ -73,7 +74,7 @@ class McpConnector {
         },
         {
           'name': 'wait_next',
-          'description': '다른 AI가 아직 발언 중일 때 결과를 다시 기다립니다 (새 요청을 보내지 않고 같은 작업의 결과만 조회).',
+          'description': '다른 AI가 아직 발언 중일 때 결과를 다시 기다립니다 (새 요청을 보내지 않고 같은 작업의 결과만 조회). 김팀장 앱에서 만든 회의에 참여할 때("김팀장 회의 ID … 이어서 진행해")도 이 도구로 시작합니다.',
           'inputSchema': {
             'type': 'object',
             'properties': {
