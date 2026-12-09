@@ -209,6 +209,51 @@ void main() {
     }
   });
 
+  test('build-35: 같은 요청 ID로는 회의가 한 번만 생기고, Claude 열기는 한 번만 허용되며, 참여·경과 시각을 알려 준다', () async {
+    await boot();
+    final body = {
+      'agenda': '출장 비용 비교',
+      'rounds': 1,
+      'requestId': 'req-1',
+      'members': [
+        {'kind': 'host', 'name': 'Claude'},
+        {'kind': 'gemini', 'name': 'Gemini'},
+      ],
+    };
+    final a = await client.post('/meetings', body);
+    final b = await client.post('/meetings', body);
+    expect(b['id'], a['id']);
+    expect((await client.get('/meetings') as List).length, 1);
+    final id = a['id'];
+
+    final o1 = await client.post('/meetings/$id/claude-opened');
+    final o2 = await client.post('/meetings/$id/claude-opened');
+    expect(o1['first'], isTrue);
+    expect(o2['first'], isFalse);
+    expect(o2['meeting']['claudeOpenedAt'], isNotNull);
+
+    var v = await client.get('/meetings/$id');
+    expect(v['hostJoinedAt'], isNull);
+    expect(v['current']['startedAt'], isNotNull);
+    expect(v['now'], isNotNull);
+
+    // Claude 커넥터(mcp-*)가 이 회의를 조회하면 참여 완료로 기록
+    final host = EngineClient(port: server.port, token: server.token, clientId: 'mcp-77');
+    await host.get('/meetings/$id');
+    v = await client.get('/meetings/$id');
+    expect(v['hostJoinedAt'], isNotNull);
+    expect(v['hostSeenSecondsAgo'], isNotNull);
+    expect(v['hostActive'], isFalse);
+
+    // 대기 요청이 열려 있는 동안은 hostActive
+    final pending = host.get('/meetings/$id/changes?since=${v['lastSeq']}&timeout=2');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    v = await client.get('/meetings/$id');
+    expect(v['hostActive'], isTrue);
+    await pending;
+    host.close();
+  });
+
   test('결론 뒤 대기는 정해진 횟수가 지나면 스스로 끝난다', () async {
     await boot();
     final m = McpConnector(engine: () async => client, waitStep: const Duration(seconds: 1), maxPolls: 3, idleMax: 2);

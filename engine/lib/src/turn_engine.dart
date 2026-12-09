@@ -266,6 +266,7 @@ class TurnEngine {
     final draft = Turn.fromJson(t.toJson())..attemptId = attempt;
     final task = TurnTask.snapshot(
         meeting: meeting, turn: draft, member: member, members: members, deadline: DateTime.now().add(adapterTimeout));
+    t.startedAt = now();
     if (!store.claimTurn(meeting, t, attempt, task.instructions, meeting.version)) return false;
     t
       ..status = TurnStatus.running
@@ -469,6 +470,25 @@ class TurnEngine {
   }
 
   /// 사용자가 '회의 종료'를 누름: 결론 뒤 Claude의 대기를 끝낸다 (끝난 회의에서만 의미가 있음)
+  /// 앱이 Claude 데스크톱을 열었다 (한 번만 기록)
+  bool markClaudeOpened() {
+    if (meeting.claudeOpenedAt != null) return false;
+    _atomic(() {
+      meeting.claudeOpenedAt = now();
+      _commit('claude_opened');
+    });
+    return true;
+  }
+
+  /// Claude 커넥터가 이 회의에 처음 참여했다
+  void markHostJoined() {
+    if (meeting.hostJoinedAt != null) return;
+    _atomic(() {
+      meeting.hostJoinedAt = now();
+      _commit('host_joined');
+    });
+  }
+
   void close() {
     if (meeting.closed) return;
     _atomic(() {

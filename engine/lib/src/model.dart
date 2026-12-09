@@ -154,6 +154,9 @@ class Turn {
   /// 이 차례에서 요청한 모델 이름
   String? requestedModel;
 
+  /// 이 차례를 실제로 시작(선점)한 시각 — 화면의 경과 시간 기준
+  DateTime? startedAt;
+
   Turn({
     required this.id,
     required this.meetingId,
@@ -167,6 +170,7 @@ class Turn {
     this.result,
     this.model,
     this.requestedModel,
+    this.startedAt,
   });
 
   bool get finished => const {TurnStatus.done, TurnStatus.superseded, TurnStatus.skipped, TurnStatus.failed}.contains(status);
@@ -184,6 +188,7 @@ class Turn {
         'result': result,
         if (model != null) 'model': model,
         if (requestedModel != null) 'requestedModel': requestedModel,
+        if (startedAt != null) 'startedAt': startedAt!.toIso8601String(),
       };
 
   factory Turn.fromJson(Map<String, dynamic> j) => Turn(
@@ -199,6 +204,7 @@ class Turn {
         result: j['result'],
         model: j['model'],
         requestedModel: j['requestedModel'],
+        startedAt: j['startedAt'] == null ? null : DateTime.tryParse(j['startedAt']),
       );
 }
 
@@ -229,6 +235,15 @@ class Meeting {
   /// 사용자가 '회의 종료'를 눌렀는지 (Claude의 결론 후 대기를 끝낸다)
   bool closed = false;
 
+  /// 앱이 회의를 만들 때 붙인 요청 ID (연타·재시도로 회의가 두 번 생기지 않게)
+  String? requestId;
+
+  /// 앱이 이 회의로 Claude 데스크톱을 연 시각 (재진입 때 다시 열지 않음)
+  DateTime? claudeOpenedAt;
+
+  /// Claude 커넥터가 이 회의에 처음 참여한 시각
+  DateTime? hostJoinedAt;
+
   Meeting({required this.id, required this.agenda, required this.order, this.rounds = 3});
 
   /// 후속 질문 라운드를 포함한 전체 라운드 수
@@ -250,6 +265,9 @@ class Meeting {
         'rounds': rounds,
         'followUps': followUps,
         'closed': closed,
+        if (requestId != null) 'requestId': requestId,
+        if (claudeOpenedAt != null) 'claudeOpenedAt': claudeOpenedAt!.toIso8601String(),
+        if (hostJoinedAt != null) 'hostJoinedAt': hostJoinedAt!.toIso8601String(),
         'status': status.name,
         'entries': [for (final e in entries) e.toJson()],
         'pendingInterjections': pendingInterjections,
@@ -265,7 +283,10 @@ class Meeting {
     )
       ..status = MeetingStatus.values.byName(j['status'])
       ..followUps = (j['followUps'] as num?)?.toInt() ?? 0
-      ..closed = j['closed'] == true;
+      ..closed = j['closed'] == true
+      ..requestId = j['requestId']
+      ..claudeOpenedAt = j['claudeOpenedAt'] == null ? null : DateTime.tryParse(j['claudeOpenedAt'])
+      ..hostJoinedAt = j['hostJoinedAt'] == null ? null : DateTime.tryParse(j['hostJoinedAt']);
     m.entries.addAll([for (final e in (j['entries'] as List)) Entry.fromJson(Map<String, dynamic>.from(e))]);
     m.pendingInterjections.addAll(List<String>.from(j['pendingInterjections'] ?? const []));
     m.turns.addAll(turns);

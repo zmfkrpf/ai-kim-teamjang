@@ -191,6 +191,11 @@ class EngineServer {
       'followUps': m.followUps,
       'closed': m.closed,
       'lastSeq': store.lastSeq,
+      'now': now().toIso8601String(),
+      'claudeOpenedAt': m.claudeOpenedAt?.toIso8601String(),
+      'hostJoinedAt': m.hostJoinedAt?.toIso8601String(),
+      'hostActive': (_hostActive[id] ?? 0) > 0,
+      'hostSeenSecondsAgo': _hostSeen[id] == null ? null : now().difference(_hostSeen[id]!).inSeconds,
       'members': [for (final x in m.members.values) {...x.toJson(), 'kind': _kinds[id]?[x.id]}],
       'entries': [
         for (final x in m.entries) {...x.toJson(), 'memberName': m.members[x.memberId]?.name}
@@ -204,13 +209,24 @@ class EngineServer {
               'memberId': t.memberId,
               'kind': t.kind.name,
               'status': t.status.name,
+              if (t.startedAt != null) 'startedAt': t.startedAt!.toIso8601String(),
+              if (t.startedAt != null && t.status == TurnStatus.running) 'deadlineAt': t.startedAt!.add(adapterTimeout).toIso8601String(),
               if (t.status == TurnStatus.waitingHost) 'attemptId': t.attemptId,
               if (t.status == TurnStatus.waitingHost) 'instructions': t.prompt,
             },
     };
   }
 
+  final Map<String, String> _byRequest = {};
+  final Map<String, DateTime> _hostSeen = {};
+  final Map<String, int> _hostActive = {};
+
   Map<String, dynamic> createMeeting(Map<String, dynamic> body) {
+    final requestId = body['requestId'] is String && (body['requestId'] as String).isNotEmpty ? body['requestId'] as String : null;
+    if (requestId != null) {
+      final known = _byRequest[requestId];
+      if (known != null && store.load(known) != null) return view(known);
+    }
     final agenda = '${body['agenda'] ?? ''}'.trim();
     if (agenda.isEmpty) throw _BadRequest('안건(agenda)이 비어 있어요');
     final rounds = (body['rounds'] as num?)?.toInt().clamp(1, 5) ?? 2;
@@ -226,7 +242,8 @@ class EngineServer {
       if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요. ${_notReady(kind)}');
     }
     final id = 'm${now().millisecondsSinceEpoch.toRadixString(36)}${Random().nextInt(1296).toRadixString(36)}';
-    final meeting = Meeting(id: id, agenda: agenda, order: [for (final m in members) m.id], rounds: rounds);
+    final meeting = Meeting(id: id, agenda: agenda, order: [for (final m in members) m.id], rounds: rounds)..requestId = requestId;
+    if (requestId != null) _byRequest[requestId] = id;
     final e = TurnEngine(
       meeting: meeting,
       members: members,
@@ -328,6 +345,7 @@ class EngineServer {
 
   Future<void> _handle(HttpRequest req) async {
     final res = req.response;
+    String? hostMeeting;
     try {
       if (req.headers.value('origin') != null) throw _Forbidden('브라우저 접속은 허용하지 않아요');
       if (req.headers.value(HttpHeaders.authorizationHeader) != 'Bearer $token') throw _Forbidden('인증 실패');
@@ -339,6 +357,15 @@ class EngineServer {
       }
 
       final seg = req.uri.pathSegments;
+      // Claude 커넥터(mcp-*)가 이 회의를 다루는 중인지 기록한다 (화면의 'Claude 참여 완료'·'다시 열기' 판단용)
+      if (client != null && client.startsWith('mcp-') && seg.length >= 2 && seg.first == 'meetings') {
+        hostMeeting = seg[1];
+        _hostSeen[hostMeeting] = now();
+        _hostActive[hostMeeting] = (_hostActive[hostMeeting] ?? 0) + 1;
+        try {
+          _engine(hostMeeting).markHostJoined();
+        } catch (_) {}
+      }
       final body = req.method == 'POST' ? await _body(req) : const <String, dynamic>{};
       Object? out;
       switch ((req.method, seg)) {
@@ -387,6 +414,9 @@ class EngineServer {
           _engine(id).followUp('${body['text'] ?? ''}');
           _kick(id);
           out = view(id);
+        case ('POST', ['meetings', final id, 'claude-opened']):
+          // 앱이 Claude 데스크톱을 열기 직전에 묻는다: 처음이면 true (열어도 됨), 이미 열었으면 false
+          out = {'first': _engine(id).markClaudeOpened(), 'meeting': view(id)};
         case ('POST', ['meetings', final id, 'close']):
           _engine(id).close();
           out = view(id);
@@ -419,6 +449,16 @@ class EngineServer {
     } catch (e) {
       log?.call('요청 처리 오류 ${req.method} ${req.uri.path}: $e');
       _json(res, 500, {'error': '$e'});
+    } finally {
+      if (hostMeeting != null) {
+        _hostSeen[hostMeeting] = now();
+        final n = (_hostActive[hostMeeting] ?? 1) - 1;
+        if (n <= 0) {
+          _hostActive.remove(hostMeeting);
+        } else {
+          _hostActive[hostMeeting] = n;
+        }
+      }
     }
   }
 
