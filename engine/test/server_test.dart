@@ -128,6 +128,35 @@ void main() {
     expect(McpConnector.instructions, contains('이어서 진행해'));
   });
 
+  test('엔진을 다시 열어도 같은 회의의 진행 상태와 접수된 지시가 그대로 복구된다', () async {
+    final store = SqliteStore.memory();
+    var srv = EngineServer(store: store, adapterFor: (k, id) => null);
+    await srv.start();
+    var c = EngineClient(port: srv.port, token: srv.token, clientId: 'app');
+    final v = await c.post('/meetings', {
+      'agenda': '복구 확인',
+      'rounds': 1,
+      'members': [
+        {'kind': 'host', 'name': 'Claude'},
+        {'kind': 'host', 'name': 'Claude2'},
+      ],
+    });
+    final id = v['id'];
+    await c.post('/meetings/$id/interject', {'text': '비용은 월 단위로 비교'});
+    await srv.close();
+    c.close();
+    srv = EngineServer(store: store, adapterFor: (k, id) => null);
+    await srv.start();
+    c = EngineClient(port: srv.port, token: srv.token, clientId: 'app');
+    final again = await c.get('/meetings/$id');
+    expect(again['status'], 'waitingHost');
+    final pending = again['pendingInterjections'] as List;
+    final applied = [for (final e in again['entries']) if (e['kind'] == 'interjection') e['text']];
+    expect([...pending, ...applied].where((t) => '$t'.contains('비용은 월 단위로 비교')).length, 1); // 한 번만
+    await srv.close();
+    c.close();
+  });
+
   test('결론 뒤 대기는 정해진 횟수가 지나면 스스로 끝난다', () async {
     await boot();
     final m = McpConnector(engine: () async => client, waitStep: const Duration(seconds: 1), maxPolls: 3, idleMax: 2);

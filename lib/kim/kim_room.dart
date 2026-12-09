@@ -147,6 +147,14 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
                 child: ListView(controller: _scroll, padding: const EdgeInsets.fromLTRB(16, 8, 16, 16), children: [
                   _agendaCard(v),
                   for (final e in (v['entries'] as List)) _entry(Map<String, dynamic>.from(e as Map)),
+                  for (final p in ((v['pendingInterjections'] as List?) ?? const []))
+                    Container(
+                      margin: const EdgeInsets.symmetric(vertical: 6),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                          color: const Color(0xFFFAF3E4), borderRadius: BorderRadius.circular(10), border: Border.all(color: orange)),
+                      child: SelectableText('접수된 지시 (다음 발언부터 반영): $p'),
+                    ),
                 ]),
               ),
               _inputBar(),
