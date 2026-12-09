@@ -28,6 +28,7 @@ void main() {
 
   setUp(() {
     logs.clear();
+    AgySetup.clearHelpCache();
     root = Directory.systemTemp.createTempSync('kim agy ');
     bin = Directory('${root.path}/가 나 bin')..createSync();
     home = Directory('${root.path}/home')..createSync();
@@ -146,6 +147,18 @@ void main() {
       expect(setup.ready, isFalse, reason: bad);
       expect(await adapter().perform(agyTask(const Duration(seconds: 10))), isA<Unavailable>(), reason: bad);
     }
+    expect(File('${bin.path}/last_args').existsSync(), isFalse);
+  });
+
+  test('연결 점검: agy --help에 --settings가 없으면 모델 호출 없이 Gemini(구독) 팀원을 끈다 (M3)', () async {
+    expect(setup.settingsSupported, isTrue);
+    expect(File('${bin.path}/last_args').existsSync(), isFalse); // --help는 모델 호출이 아님
+    AgySetup.clearHelpCache();
+    mode('nosettings');
+    expect(setup.settingsSupported, isFalse);
+    expect(setup.ready, isFalse);
+    expect(setup.blocker, contains('--settings'));
+    expect(await adapter().perform(agyTask(const Duration(seconds: 10))), isA<Unavailable>());
     expect(File('${bin.path}/last_args').existsSync(), isFalse);
   });
 

@@ -62,8 +62,77 @@ void main() {
     s = r['structuredContent'] as Map<String, dynamic>;
 
     r = await m.call('submit_turn_and_wait', {'meeting_id': s['meeting_id'], 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': '최종 결론'});
-    expect(text(r), contains('[완료]'));
+    expect(text(r), contains('[완료'));
     expect((await client.get('/meetings/${s['meeting_id']}'))['status'], 'done');
+  });
+
+  test('결론 뒤 대기: 앱의 후속 질문은 추가 전송 없이 이어 가고, 회의 종료면 바로 멈춘다 (M3)', () async {
+    await boot();
+    final m = McpConnector(engine: () async => client, waitStep: const Duration(seconds: 1), maxPolls: 3, idleMax: 3);
+    var r = await m.call('start_meeting', {'agenda': '대관안 비교', 'rounds': 1});
+    var s = r['structuredContent'] as Map<String, dynamic>;
+    final id = s['meeting_id'];
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': 'Claude 1R'});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': '결론 1'});
+    expect(text(r), contains('후속 질문 대기'));
+    expect(text(r), contains('결론 1'));
+
+    // 앱(Flutter)에서 후속 질문 → Claude의 wait_next가 곧바로 자기 차례를 받는다
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 300), () => client.post('/meetings/$id/followup', {'text': 'B안에 청소비 3만 원을 넣으면?'})));
+    r = await m.call('wait_next', {'meeting_id': id});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    expect(s['status'], 'waitingHost');
+    expect(text(r), contains('후속 질문: B안에 청소비 3만 원을 넣으면?'));
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': 'Claude 2R'});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': '결론 2'});
+    expect(text(r), contains('후속 질문 대기'));
+
+    // 후속 질문 없이 한 번 대기 → 아직 대기 중 안내, 그 사이 앱에서 '회의 종료' → 바로 멈춤
+    r = await m.call('wait_next', {'meeting_id': id});
+    expect(text(r), contains('남은 대기'));
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 200), () => client.post('/meetings/$id/close')));
+    final sw = Stopwatch()..start();
+    r = await m.call('wait_next', {'meeting_id': id});
+    expect(sw.elapsed, lessThan(const Duration(milliseconds: 900)));
+    expect(text(r), contains('회의를 종료'));
+
+    final v = await client.get('/meetings/$id');
+    final speeches = [for (final e in v['entries']) if (e['kind'] == 'speech') e['memberId']];
+    expect(speeches.length, 4); // Claude 2 + Gemini 2 (참가자 답글)
+    expect([for (final e in v['entries']) if (e['kind'] == 'conclusion') e].length, 2);
+    expect(v['followUps'], 1);
+    expect(v['closed'], isTrue);
+  });
+
+  test('결론 뒤 대기는 정해진 횟수가 지나면 스스로 끝난다', () async {
+    await boot();
+    final m = McpConnector(engine: () async => client, waitStep: const Duration(seconds: 1), maxPolls: 3, idleMax: 2);
+    var r = await m.call('start_meeting', {'agenda': '짧은 회의', 'rounds': 1});
+    var s = r['structuredContent'] as Map<String, dynamic>;
+    final id = s['meeting_id'];
+    r = await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': 'C'});
+    s = r['structuredContent'] as Map<String, dynamic>;
+    await m.call('submit_turn_and_wait', {'meeting_id': id, 'turn_id': s['turn_id'], 'attempt_id': s['attempt_id'], 'text': '결론'});
+    r = await m.call('wait_next', {'meeting_id': id});
+    expect(text(r), contains('남은 대기 1회'));
+    r = await m.call('wait_next', {'meeting_id': id});
+    expect(text(r), contains('대기 시간이 끝났어요'));
+  });
+
+  test('앱 화면용 변화 대기: since 뒤 변화가 없으면 기다리고, 있으면 바로 돌려준다', () async {
+    await boot();
+    final m = mcp();
+    final r = await m.call('start_meeting', {'agenda': '변화 대기', 'rounds': 1});
+    final id = (r['structuredContent'] as Map)['meeting_id'];
+    final v = await client.get('/meetings/$id');
+    final sw = Stopwatch()..start();
+    final same = await client.get('/meetings/$id/changes?since=${v['lastSeq']}&timeout=1');
+    expect(sw.elapsed, greaterThan(const Duration(milliseconds: 800)));
+    expect(same['id'], id);
+    final quick = await client.get('/meetings/$id/changes?since=0&timeout=5');
+    expect(quick['id'], id);
   });
 
   test('Gemini가 늦으면 wait_next를 하라고 하고, 같은 작업의 결과만 받는다 (재발송 없음)', () async {

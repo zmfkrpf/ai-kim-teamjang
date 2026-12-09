@@ -1,6 +1,12 @@
 #!/bin/sh
 here="$(cd "$(dirname "$0")" && pwd)"
 mode="$(cat "$here/mode")"
+if [ "$1" = "--help" ]; then
+  echo "Usage: agy [options]"
+  echo "  -p, --print <prompt>"
+  if [ "$mode" != "nosettings" ]; then echo "  --settings <json>  per-invocation settings"; fi
+  exit 0
+fi
 printf '%s' "$2" > "$here/last_prompt"
 pwd > "$here/last_cwd"
 env > "$here/last_env"

@@ -223,7 +223,16 @@ class Meeting {
   /// 참석 팀원 (한도 멈춤 상태 포함)
   final Map<String, Member> members = {};
 
+  /// 회의가 끝난 뒤 사용자가 올린 후속 질문 수 (질문마다 한 라운드가 늘어난다)
+  int followUps = 0;
+
+  /// 사용자가 '회의 종료'를 눌렀는지 (Claude의 결론 후 대기를 끝낸다)
+  bool closed = false;
+
   Meeting({required this.id, required this.agenda, required this.order, this.rounds = 3});
+
+  /// 후속 질문 라운드를 포함한 전체 라운드 수
+  int get totalRounds => rounds + followUps;
 
   String get pmId => order.first;
 
@@ -239,6 +248,8 @@ class Meeting {
         'agenda': agenda,
         'order': order,
         'rounds': rounds,
+        'followUps': followUps,
+        'closed': closed,
         'status': status.name,
         'entries': [for (final e in entries) e.toJson()],
         'pendingInterjections': pendingInterjections,
@@ -251,7 +262,10 @@ class Meeting {
       agenda: j['agenda'],
       order: List<String>.from(j['order']),
       rounds: j['rounds'],
-    )..status = MeetingStatus.values.byName(j['status']);
+    )
+      ..status = MeetingStatus.values.byName(j['status'])
+      ..followUps = (j['followUps'] as num?)?.toInt() ?? 0
+      ..closed = j['closed'] == true;
     m.entries.addAll([for (final e in (j['entries'] as List)) Entry.fromJson(Map<String, dynamic>.from(e))]);
     m.pendingInterjections.addAll(List<String>.from(j['pendingInterjections'] ?? const []));
     m.turns.addAll(turns);

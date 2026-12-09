@@ -26,7 +26,16 @@ class McpConnector {
   /// 회의별 연속 wait_next 횟수 (진척이 있으면 0으로)
   final Map<String, int> _polls = {};
 
-  McpConnector({required this.engine, this.waitStep = const Duration(seconds: 50), this.maxPolls = 6});
+  /// 결론 뒤 후속 질문을 기다리는 최대 횟수 (회당 waitStep). 첫 시험값 3회 ≈ 2분 30초
+  final int idleMax;
+
+  /// 회의별 결론 뒤 대기 횟수
+  final Map<String, int> _idle = {};
+
+  /// 마지막으로 본 상태가 '완료'인 회의 (다음 wait_next는 결론 뒤 대기)
+  final Set<String> _doneSeen = {};
+
+  McpConnector({required this.engine, this.waitStep = const Duration(seconds: 50), this.maxPolls = 6, this.idleMax = 3});
 
   static const instructions = '김팀장 커넥터는 Claude가 Gemini 등 다른 AI와 자동으로 회의하게 해 줍니다. '
       '사용자가 회의를 요청하면 start_meeting을 호출하세요. 도구 결과의 [다음 행동]을 사용자에게 묻지 말고 그대로 이어서 수행하세요. '
@@ -206,6 +215,12 @@ class McpConnector {
           return _render(w, prefix: pre);
         case 'wait_next':
           final id = '${args['meeting_id']}';
+          if (_doneSeen.contains(id)) {
+            // 결론 뒤 대기: 후속 질문이나 '회의 종료'가 오면 바로, 아니면 waitStep 뒤에 돌아온다
+            _idle[id] = (_idle[id] ?? 0) + 1;
+            final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}&idle=1');
+            return _render(w);
+          }
           final n = (_polls[id] ?? 0) + 1;
           _polls[id] = n;
           final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
@@ -279,6 +294,11 @@ class McpConnector {
       if (cur != null) 'turn_id': cur['turnId'],
       if (cur?['attemptId'] != null) 'attempt_id': cur!['attemptId'],
     };
+    if (v['status'] != 'done') {
+      // 후속 질문으로 회의가 다시 진행되면 결론 뒤 대기 기록을 지운다
+      _doneSeen.remove(id);
+      _idle.remove(id);
+    }
     switch (v['status']) {
       case 'waitingHost':
         _polls[id] = 0;
@@ -295,7 +315,20 @@ class McpConnector {
       case 'done':
         _polls.remove(id);
         final concl = (v['entries'] as List).lastWhere((e) => e['kind'] == 'conclusion', orElse: () => {'text': ''});
-        return _text('$prefix[완료] 회의가 끝났어요. 사용자에게 결론을 정리해 보고하세요. 회의록은 김팀장 앱에서도 볼 수 있어요.\n\n결론:\n${concl['text']}',
+        final used = _idle[id] ?? 0;
+        if (v['closed'] == true || used >= idleMax) {
+          _doneSeen.remove(id);
+          _idle.remove(id);
+          final why = v['closed'] == true ? '사용자가 김팀장 앱에서 회의를 종료했어요.' : '후속 질문 대기 시간이 끝났어요. 후속 질문은 김팀장 앱에서 올리고 "Claude 다시 부르기"를 누르면 돼요.';
+          return _text('$prefix[완료] $why 더 기다리지 말고 멈추세요.${used == 0 ? '\n\n결론:\n${concl['text']}' : ''}', structured: structured);
+        }
+        final first = !_doneSeen.contains(id);
+        _doneSeen.add(id);
+        return _text(
+            '$prefix[완료·후속 질문 대기] ${first ? '회의가 끝났어요. 사용자에게 결론을 짧게 보고한 뒤, ' : '아직 후속 질문이 없어요. '}'
+            '사용자에게 묻지 말고 바로 wait_next(meeting_id="$id")를 호출해 후속 질문을 기다리세요 '
+            '(남은 대기 ${idleMax - used}회, 회당 약 ${waitStep.inSeconds}초). 사용자가 앱에서 "회의 종료"를 누르면 대기가 끝나요.'
+            '${first ? '\n\n결론:\n${concl['text']}' : ''}',
             structured: structured);
       case 'paused':
         return _text('$prefix[멈춤] 참여 AI가 모두 사용 한도에 도달해 추가 결제 없이 멈췄어요. 사용자에게 알리고 멈추세요.\n\n${_lastNotice(v)}',

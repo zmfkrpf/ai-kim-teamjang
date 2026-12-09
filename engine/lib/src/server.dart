@@ -176,7 +176,7 @@ class EngineServer {
       final i = m.order.indexOf(t.memberId);
       if (i + 1 < m.order.length) {
         next = m.members[m.order[i + 1]]?.name;
-      } else if (t.round < m.rounds) {
+      } else if (t.round < m.totalRounds) {
         next = m.members[m.order.first]?.name;
       } else {
         next = '${m.members[m.order.first]?.name} (결론)';
@@ -187,7 +187,9 @@ class EngineServer {
       'agenda': m.agenda,
       'status': m.status.name,
       'round': m.round,
-      'rounds': m.rounds,
+      'rounds': m.totalRounds,
+      'followUps': m.followUps,
+      'closed': m.closed,
       'lastSeq': store.lastSeq,
       'members': [for (final x in m.members.values) {...x.toJson(), 'kind': _kinds[id]?[x.id]}],
       'entries': [
@@ -263,6 +265,46 @@ class EngineServer {
   }
 
   /// 회의가 사람(호스트)·사용자 쪽으로 넘어오거나 끝날 때까지 기다린다 (최대 [timeout]).
+  /// since 뒤에 이 회의의 이벤트가 있으면 바로, 없으면 다음 이벤트나 timeout까지 기다린다
+  Future<Map<String, dynamic>> waitChange(String id, int since, Duration timeout) async {
+    _engine(id);
+    if (store.eventsAfter(since, meetingId: id).isEmpty) {
+      final got = Completer<void>();
+      final sub = _events.stream.where((x) => x.meetingId == id).listen((_) {
+        if (!got.isCompleted) got.complete();
+      });
+      try {
+        await got.future.timeout(timeout);
+      } on TimeoutException {
+        // 변화 없음
+      } finally {
+        await sub.cancel();
+      }
+    }
+    return view(id);
+  }
+
+  /// 결론 뒤 Claude 대기용: 끝난 회의면 후속 질문·종료 같은 변화가 올 때까지 기다린 뒤, 진행 중이면 다시 멈출 때까지 기다린다
+  Future<Map<String, dynamic>> waitIdle(String id, Duration timeout) async {
+    final e = _engine(id);
+    final until = DateTime.now().add(timeout);
+    if (e.meeting.status == MeetingStatus.done && !e.meeting.closed) {
+      final got = Completer<void>();
+      final sub = _events.stream.where((x) => x.meetingId == id).listen((_) {
+        if ((e.meeting.status != MeetingStatus.done || e.meeting.closed) && !got.isCompleted) got.complete();
+      });
+      try {
+        await got.future.timeout(timeout);
+      } on TimeoutException {
+        return view(id);
+      } finally {
+        await sub.cancel();
+      }
+    }
+    final left = until.difference(DateTime.now());
+    return waitBlocked(id, left.isNegative ? Duration.zero : left);
+  }
+
   Future<Map<String, dynamic>> waitBlocked(String id, Duration timeout) async {
     final e = _engine(id);
     bool blocked() => e.meeting.status != MeetingStatus.running;
@@ -325,7 +367,8 @@ class EngineServer {
           out = view(id);
         case ('GET', ['meetings', final id, 'wait']):
           final sec = int.tryParse(req.uri.queryParameters['timeout'] ?? '') ?? 50;
-          out = await waitBlocked(id, Duration(seconds: sec.clamp(0, 55)));
+          final idle = req.uri.queryParameters['idle'] == '1';
+          out = idle ? await waitIdle(id, Duration(seconds: sec.clamp(0, 55))) : await waitBlocked(id, Duration(seconds: sec.clamp(0, 55)));
         case ('POST', ['meetings', final id, 'submit']):
           final e = _engine(id);
           final outcome = e.submitHostTurn(
@@ -340,6 +383,18 @@ class EngineServer {
           _engine(id).interject('${body['text'] ?? ''}');
           _kick(id);
           out = view(id);
+        case ('POST', ['meetings', final id, 'followup']):
+          _engine(id).followUp('${body['text'] ?? ''}');
+          _kick(id);
+          out = view(id);
+        case ('POST', ['meetings', final id, 'close']):
+          _engine(id).close();
+          out = view(id);
+        case ('GET', ['meetings', final id, 'changes']):
+          // 앱 화면용: since(전역 이벤트 번호) 뒤에 이 회의에 변화가 생기면 바로, 아니면 timeout까지 기다렸다 현재 상태를 준다
+          final since = int.tryParse(req.uri.queryParameters['since'] ?? '') ?? 0;
+          final sec = int.tryParse(req.uri.queryParameters['timeout'] ?? '') ?? 25;
+          out = await waitChange(id, since, Duration(seconds: sec.clamp(0, 55)));
         case ('POST', ['meetings', final id, 'resume']):
           _engine(id).resume();
           _kick(id);

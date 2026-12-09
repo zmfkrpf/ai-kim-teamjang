@@ -158,11 +158,42 @@ class AgySetup {
       ? vault.write('agy_confirmed', jsonEncode({'fingerprint': authFingerprint, 'at': DateTime.now().toIso8601String()}))
       : vault.delete('agy_confirmed');
 
+  static final Map<String, bool> _helpCache = {};
+
+  /// 시험용: --help 확인 결과 캐시를 비운다
+  static void clearHelpCache() => _helpCache.clear();
+
+  /// 모델을 부르지 않고 `agy --help`만 실행해 --settings(차례별 권한 제한) 지원 여부를 본다.
+  /// 같은 실행 파일(경로·크기·수정 시각)이면 다시 실행하지 않는다. 확인할 수 없으면 지원하지 않는 것으로 본다.
+  bool get settingsSupported {
+    final exe = executable;
+    if (exe == null) return false;
+    String key;
+    try {
+      final st = File(exe).statSync();
+      key = '$exe|${st.size}|${st.modified.millisecondsSinceEpoch}';
+    } catch (_) {
+      return false;
+    }
+    final hit = _helpCache[key];
+    if (hit != null) return hit;
+    var ok = false;
+    try {
+      final r = Process.runSync(exe, const ['--help'], environment: Map<String, String>.of(env)..removeWhere((k, _) => AgyAdapter.scrubbedEnv.contains(k.toUpperCase())), includeParentEnvironment: false, stdoutEncoding: utf8, stderrEncoding: utf8);
+      ok = '${r.stdout}\n${r.stderr}'.contains('--settings');
+    } catch (_) {
+      ok = false;
+    }
+    _helpCache[key] = ok;
+    return ok;
+  }
+
   /// 실행할 수 없는 이유. 준비됐으면 null.
   String? get blocker {
     if (executable == null) return 'Antigravity CLI(agy)를 찾지 못했어요. 설치 후 agy를 한 번 실행해 로그인하고, kimteam.exe connect-agy 를 실행하세요';
     final c = adcReason ?? creditsOnReason ?? notSubscriptionReason ?? broadAccessReason;
     if (c != null) return c;
+    if (!settingsSupported) return '설치된 agy가 --settings(차례별 권한 제한)를 지원하지 않아 Gemini(구독) 팀원을 끕니다. agy를 최신 버전으로 업데이트하세요';
     if (!confirmed) return 'Antigravity 크레딧 사용 끔(Never) 확인이 필요해요. 계정이나 인증 방식이 바뀌었으면 다시 확인해야 해요 (kimteam.exe connect-agy)';
     return null;
   }

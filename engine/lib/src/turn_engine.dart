@@ -193,7 +193,7 @@ class TurnEngine {
     }
     final i = meeting.order.indexOf(last.memberId);
     if (i + 1 < meeting.order.length) return _newTurn(last.round, meeting.order[i + 1], TurnKind.speech);
-    if (last.round < meeting.rounds) return _newTurn(last.round + 1, meeting.order.first, TurnKind.speech);
+    if (last.round < meeting.totalRounds) return _newTurn(last.round + 1, meeting.order.first, TurnKind.speech);
     final who = _concluder();
     return who == null ? null : _newTurn(last.round, who, TurnKind.conclusion);
   }
@@ -446,6 +446,34 @@ class TurnEngine {
         }
       }
       _commit('interjected');
+    });
+  }
+
+  /// 끝난 회의에 후속 질문: 라운드를 하나 늘려 모든 팀원이 다시 한 번씩 발언하고 PM이 결론을 다시 낸다.
+  /// 진행 중인 회의라면 일반 지시처럼 다음 발언 전에 반영한다.
+  void followUp(String text) {
+    final x = text.trim();
+    if (x.isEmpty) return;
+    if (meeting.status != MeetingStatus.done) {
+      interject(x);
+      return;
+    }
+    _atomic(() {
+      meeting.followUps++;
+      meeting.closed = false;
+      final t = _newTurn(meeting.totalRounds, meeting.order.first, TurnKind.speech);
+      _add(EntryKind.interjection, '후속 질문: $x'); // 새 라운드의 첫 기록
+      meeting.status = MeetingStatus.running;
+      _commit('follow_up', turns: [t], turnId: t.id);
+    });
+  }
+
+  /// 사용자가 '회의 종료'를 누름: 결론 뒤 Claude의 대기를 끝낸다 (끝난 회의에서만 의미가 있음)
+  void close() {
+    if (meeting.closed) return;
+    _atomic(() {
+      meeting.closed = true;
+      _commit('closed');
     });
   }
 

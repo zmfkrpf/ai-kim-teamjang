@@ -2,6 +2,10 @@
 import 'dart:io';
 
 Future<void> main(List<String> args) async {
+  if (args.isNotEmpty && args.first == '--help') {
+    stdout.writeln('Usage: agy [options]\n  --settings <json>  per-invocation settings');
+    return;
+  }
   final dir = File(Platform.resolvedExecutable).parent.path;
   File('$dir${Platform.pathSeparator}fake_parent.pid').writeAsStringSync('$pid');
   final child = Platform.isWindows
