@@ -163,6 +163,20 @@ class TurnEngine {
 
   // ───────────── 진행 ─────────────
 
+  /// 안건 없이 만든 준비 회의를 저장한다 (모델 호출 없음)
+  void saveDraft() {
+    _atomic(() => _commit('draft_created'));
+  }
+
+  /// 준비 회의에 첫 안건을 넣고 시작한다. 이미 시작했으면 아무것도 하지 않는다 (재시도·연타 대비).
+  bool begin(String agenda) {
+    final a = agenda.trim();
+    if (meeting.status != MeetingStatus.draft || a.isEmpty || meeting.cancelled) return false;
+    meeting.agenda = a;
+    start();
+    return true;
+  }
+
   void start() {
     if (meeting.status != MeetingStatus.draft) return;
     _atomic(() {
@@ -201,8 +215,20 @@ class TurnEngine {
   /// 차례 하나를 진행한다. 진행했으면 true, 더 진행할 수 없으면(대기·멈춤·확인 필요·완료) false.
   /// 같은 차례가 이미 실행 중이면 아무것도 보내지 않고 false를 돌려준다.
   Future<bool> step() async {
-    if (meeting.status == MeetingStatus.draft) start();
-    if (const {MeetingStatus.done, MeetingStatus.needsAttention, MeetingStatus.waitingHost}.contains(meeting.status)) {
+    if (meeting.status == MeetingStatus.draft) {
+      if (meeting.agenda.trim().isEmpty) return false; // 첫 안건 전: 아무것도 보내지 않는다
+      start();
+    }
+    if (const {MeetingStatus.done, MeetingStatus.needsAttention, MeetingStatus.waitingHost, MeetingStatus.held}.contains(meeting.status)) {
+      return false;
+    }
+    // 일시 중지: 진행 중이던 발언이 끝난 뒤 다음 차례를 보내지 않는다
+    if (meeting.hold) {
+      _atomic(() {
+        meeting.status = MeetingStatus.held;
+        _add(EntryKind.notice, '회의를 일시 중지했어요. 재개하면 다음 차례부터 이어 가요.');
+        _commit('held');
+      });
       return false;
     }
 
@@ -282,6 +308,7 @@ class TurnEngine {
     }
 
     TurnResult r;
+    _task = task;
     try {
       // 어댑터가 마감 시각에 스스로 정리할 여유를 조금 준다 (보낸 요청은 '확인 필요'로 돌려줄 수 있게)
       r = await adapters[member.id]!.perform(task).timeout(adapterTimeout + _grace);
@@ -292,6 +319,12 @@ class TurnEngine {
       r = Failed('$e');
     }
     task.cancel();
+    _task = null;
+    if (_stopNow) {
+      // 즉시 중단: 이미 보낸 요청은 사용량이 쓰였을 수 있다. 답을 끝까지 받은 게 아니면 '확인 필요'로 남기고 다시 보내지 않는다
+      _stopNow = false;
+      if (r is! Spoke) r = const Uncertain('사용자가 즉시 중단');
+    }
     // 그 사이 이 차례가 다른 결과로 정리됐다면 늦게 온 답은 버린다
     if (t.status != TurnStatus.running || t.attemptId != attempt) return true;
     final done = t;
@@ -394,7 +427,9 @@ class TurnEngine {
   /// 같은 요청을 다시 보내면 기존 결과를 돌려주고 현재 차례는 바뀌지 않는다.
   SubmitOutcome submitHostTurn({required String meetingId, required int turnId, required String attemptId, required String text}) {
     if (meetingId != meeting.id) return SubmitOutcome.outOfTurn;
+    if (meeting.cancelled) return SubmitOutcome.stopped;
     final t = meeting.turns.where((x) => x.id == turnId).firstOrNull;
+    if (t != null && t.attemptId == attemptId && t.status == TurnStatus.review && t.result == 'stopped') return SubmitOutcome.stopped;
     if (t == null || t.attemptId != attemptId) return SubmitOutcome.outOfTurn;
     // 호스트는 자기 차례만 제출할 수 있다
     if (members[t.memberId]?.mode != MemberMode.host) return SubmitOutcome.outOfTurn;
@@ -421,7 +456,7 @@ class TurnEngine {
   /// 끝난 회의에 개입하면 결론을 다시 정리하게 한다.
   void interject(String text) {
     final x = text.trim();
-    if (x.isEmpty) return;
+    if (x.isEmpty || meeting.cancelled) return;
     _atomic(() {
       meeting.pendingInterjections.add(x);
       // 호스트(Claude)가 발언 차례를 기다리는 중이면, 지시를 반영한 새 차례로 바꿔
@@ -454,7 +489,12 @@ class TurnEngine {
   /// 진행 중인 회의라면 일반 지시처럼 다음 발언 전에 반영한다.
   void followUp(String text) {
     final x = text.trim();
-    if (x.isEmpty) return;
+    if (x.isEmpty || meeting.cancelled) return;
+    if (meeting.status == MeetingStatus.held || meeting.hold) {
+      // 일시 중지 중의 입력은 지시로 접수만 하고, 재개하면 반영된다
+      interject(x);
+      return;
+    }
     if (meeting.status != MeetingStatus.done) {
       interject(x);
       return;
@@ -511,8 +551,97 @@ class TurnEngine {
 
   /// '확인 필요' 상태에서 이어 가기. 결과를 알 수 없는 차례는 건너뛰고, 실패한 결론은 다시 맡긴다.
   void resume() {
+    if (meeting.cancelled) return;
+    if (meeting.status == MeetingStatus.held || (meeting.hold && meeting.status != MeetingStatus.needsAttention)) {
+      _atomic(() {
+        meeting.hold = false;
+        if (meeting.status == MeetingStatus.held) meeting.status = MeetingStatus.running;
+        _add(EntryKind.notice, '회의를 재개했어요.');
+        _commit('resumed');
+      });
+      return;
+    }
     if (meeting.status != MeetingStatus.needsAttention) return;
-    _atomic(_resume);
+    _atomic(() {
+      meeting.hold = false;
+      _resume();
+    });
+  }
+
+  TurnTask? _task;
+  bool _stopNow = false;
+
+  /// 일시 중지: 지금 진행 중인 발언은 끝까지 받고, 다음 차례를 보내지 않는다
+  void pause() {
+    if (meeting.cancelled || meeting.hold || const {MeetingStatus.done, MeetingStatus.draft, MeetingStatus.held}.contains(meeting.status)) return;
+    _atomic(() {
+      meeting.hold = true;
+      final cur = currentTurn;
+      final busy = cur != null && (cur.status == TurnStatus.running || cur.status == TurnStatus.waitingHost);
+      if (!busy && meeting.status == MeetingStatus.running) {
+        meeting.status = MeetingStatus.held;
+        _add(EntryKind.notice, '회의를 일시 중지했어요. 재개하면 다음 차례부터 이어 가요.');
+        _commit('held');
+      } else {
+        _add(EntryKind.notice, '일시 중지를 요청했어요. 현재 발언이 끝나면 멈춰요.');
+        _commit('hold_requested');
+      }
+    });
+  }
+
+  /// 즉시 중단: 진행 중인 요청을 끊는다. 결과가 불명확하면 '확인 필요'로 남기고 다시 보내지 않는다.
+  void stopNow() {
+    if (meeting.cancelled || const {MeetingStatus.done, MeetingStatus.draft}.contains(meeting.status)) return;
+    final cur = currentTurn;
+    if (cur != null && cur.status == TurnStatus.running) {
+      _atomic(() {
+        meeting.hold = true;
+        _add(EntryKind.notice, '즉시 중단을 요청했어요. 이미 보낸 요청은 사용량이 쓰였을 수 있고, 결과를 알 수 없으면 다시 보내지 않아요.');
+        _commit('stop_requested');
+      });
+      _stopNow = true;
+      _task?.cancel();
+      return;
+    }
+    if (cur != null && cur.status == TurnStatus.waitingHost) {
+      // Claude 데스크톱은 엔진이 멈출 수 없다: 이 차례를 닫고, 늦게 온 제출은 저장하지 않는다
+      _atomic(() {
+        meeting.hold = true;
+        cur
+          ..status = TurnStatus.review
+          ..result = 'stopped';
+        meeting.status = MeetingStatus.needsAttention;
+        _add(EntryKind.notice, '즉시 중단했어요. Claude가 이 차례 발언을 늦게 보내도 저장하지 않아요.', memberId: cur.memberId);
+        _commit('stopped', turns: [cur], turnId: cur.id);
+      });
+      return;
+    }
+    pause();
+  }
+
+  /// 회의 취소: 회의록은 남기고 진행을 끝낸다. 이후 도착하는 응답·제출은 저장하지 않는다.
+  void cancel() {
+    if (meeting.cancelled) return;
+    _task?.cancel();
+    _atomic(() {
+      final changed = <Turn>[];
+      for (final t in meeting.turns) {
+        if (const {TurnStatus.ready, TurnStatus.running, TurnStatus.waitingHost, TurnStatus.review}.contains(t.status)) {
+          t
+            ..status = TurnStatus.failed
+            ..result = 'cancelled';
+          changed.add(t);
+        }
+      }
+      meeting
+        ..cancelled = true
+        ..closed = true
+        ..hold = false
+        ..status = MeetingStatus.done;
+      meeting.pendingInterjections.clear();
+      _add(EntryKind.notice, '회의를 취소했어요. 회의록은 남기고, 이후 도착하는 응답은 저장하지 않아요.');
+      _commit('cancelled', turns: changed, turnId: changed.isEmpty ? null : changed.first.id);
+    });
   }
 
   void _resume() {

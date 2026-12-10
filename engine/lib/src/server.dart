@@ -190,6 +190,8 @@ class EngineServer {
       'rounds': m.totalRounds,
       'followUps': m.followUps,
       'closed': m.closed,
+      'hold': m.hold,
+      'cancelled': m.cancelled,
       'lastSeq': store.lastSeq,
       'now': now().toIso8601String(),
       'claudeOpenedAt': m.claudeOpenedAt?.toIso8601String(),
@@ -228,7 +230,9 @@ class EngineServer {
       if (known != null && store.load(known) != null) return view(known);
     }
     final agenda = '${body['agenda'] ?? ''}'.trim();
-    if (agenda.isEmpty) throw _BadRequest('안건(agenda)이 비어 있어요');
+    // 준비 회의: 참여 AI·PM·라운드만 정하고, 첫 안건은 회의방에서 입력한다 (그 전엔 모델 호출 0건)
+    final draft = body['draft'] == true;
+    if (agenda.isEmpty && !draft) throw _BadRequest('안건(agenda)이 비어 있어요');
     final rounds = (body['rounds'] as num?)?.toInt().clamp(1, 5) ?? 2;
     final list = (body['members'] as List?) ?? const [];
     if (list.isEmpty) throw _BadRequest('팀원(members)이 없어요');
@@ -255,11 +259,15 @@ class EngineServer {
     );
     _engines[id] = e;
     _kinds[id] = kinds;
-    e.start();
+    if (draft && agenda.isEmpty) {
+      e.saveDraft();
+    } else {
+      e.start();
+    }
     for (final n in (body['notices'] as List? ?? const [])) {
       e.addNotice('$n');
     }
-    _kick(id);
+    if (!draft || agenda.isNotEmpty) _kick(id);
     return view(id);
   }
 
@@ -324,7 +332,7 @@ class EngineServer {
 
   Future<Map<String, dynamic>> waitBlocked(String id, Duration timeout) async {
     final e = _engine(id);
-    bool blocked() => e.meeting.status != MeetingStatus.running;
+    bool blocked() => e.meeting.status != MeetingStatus.running && e.meeting.status != MeetingStatus.draft;
     if (!blocked()) {
       final done = Completer<void>();
       final sub = _events.stream.where((x) => x.meetingId == id).listen((_) {
@@ -413,6 +421,24 @@ class EngineServer {
         case ('POST', ['meetings', final id, 'followup']):
           _engine(id).followUp('${body['text'] ?? ''}');
           _kick(id);
+          out = view(id);
+        case ('POST', ['meetings', final id, 'begin']):
+          // 준비 회의의 첫 안건. 이미 시작했으면 그대로 돌려준다 (연타·응답 유실 후 재시도)
+          final e = _engine(id);
+          final started = e.begin('${body['agenda'] ?? ''}');
+          if (!started && e.meeting.status == MeetingStatus.draft) throw _BadRequest('안건이 비어 있어요');
+          if (started) _kick(id);
+          out = {'started': started, 'meeting': view(id)};
+        case ('POST', ['meetings', final id, 'pause']):
+          _engine(id).pause();
+          _kick(id);
+          out = view(id);
+        case ('POST', ['meetings', final id, 'stop']):
+          _engine(id).stopNow();
+          _kick(id);
+          out = view(id);
+        case ('POST', ['meetings', final id, 'cancel']):
+          _engine(id).cancel();
           out = view(id);
         case ('POST', ['meetings', final id, 'claude-opened']):
           // 앱이 Claude 데스크톱을 열기 직전에 묻는다: 처음이면 true (열어도 됨), 이미 열었으면 false

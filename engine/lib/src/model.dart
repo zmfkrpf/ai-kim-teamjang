@@ -23,6 +23,9 @@ enum MeetingStatus {
 
   /// 유효한 결론까지 저장됨
   done,
+
+  /// 사용자가 일시 중지함 (진행 중이던 발언은 끝까지 받고 멈춘 상태)
+  held,
 }
 
 /// 팀원이 어떤 방식으로 차례를 처리하는지
@@ -210,7 +213,7 @@ class Turn {
 
 class Meeting {
   final String id;
-  final String agenda;
+  String agenda;
 
   /// 발언 순서. 첫 번째 팀원이 PM(결론 정리 담당).
   final List<String> order;
@@ -234,6 +237,12 @@ class Meeting {
 
   /// 사용자가 '회의 종료'를 눌렀는지 (Claude의 결론 후 대기를 끝낸다)
   bool closed = false;
+
+  /// 사용자가 일시 중지를 요청함 (현재 발언이 끝나면 멈춤)
+  bool hold = false;
+
+  /// 사용자가 회의를 취소함 (이후 도착하는 응답은 저장하지 않음)
+  bool cancelled = false;
 
   /// 앱이 회의를 만들 때 붙인 요청 ID (연타·재시도로 회의가 두 번 생기지 않게)
   String? requestId;
@@ -266,6 +275,8 @@ class Meeting {
         'followUps': followUps,
         'closed': closed,
         if (requestId != null) 'requestId': requestId,
+        if (hold) 'hold': true,
+        if (cancelled) 'cancelled': true,
         if (claudeOpenedAt != null) 'claudeOpenedAt': claudeOpenedAt!.toIso8601String(),
         if (hostJoinedAt != null) 'hostJoinedAt': hostJoinedAt!.toIso8601String(),
         'status': status.name,
@@ -285,6 +296,8 @@ class Meeting {
       ..followUps = (j['followUps'] as num?)?.toInt() ?? 0
       ..closed = j['closed'] == true
       ..requestId = j['requestId']
+      ..hold = j['hold'] == true
+      ..cancelled = j['cancelled'] == true
       ..claudeOpenedAt = j['claudeOpenedAt'] == null ? null : DateTime.tryParse(j['claudeOpenedAt'])
       ..hostJoinedAt = j['hostJoinedAt'] == null ? null : DateTime.tryParse(j['hostJoinedAt']);
     m.entries.addAll([for (final e in (j['entries'] as List)) Entry.fromJson(Map<String, dynamic>.from(e))]);
@@ -432,6 +445,9 @@ enum SubmitOutcome {
 
   /// 빈 발언 등 받을 수 없는 내용 (같은 차례 유지)
   invalid,
+
+  /// 회의가 즉시 중단·취소돼 저장하지 않음
+  stopped,
 }
 
 final _rand = Random.secure();

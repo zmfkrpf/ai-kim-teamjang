@@ -214,6 +214,9 @@ class McpConnector {
           if (outcome == 'invalid') {
             return _render(r['meeting'], prefix: '[확인] 빈 발언은 제출할 수 없어요. 같은 차례이니 내용을 작성해 다시 제출하세요.\n\n');
           }
+          if (outcome == 'stopped') {
+            return _text('[중단] 사용자가 김팀장 앱에서 이 회의를 즉시 중단하거나 취소해서, 제출한 발언은 저장하지 않았어요. 사용자에게 알리고 더 진행하지 말고 멈추세요.');
+          }
           if (outcome == 'outOfTurn' || outcome == 'conflict') {
             return _render(r['meeting'], prefix: '[확인] 제출한 차례가 현재 차례와 맞지 않아 반영하지 않았어요 ($outcome). 아래 현재 상태를 따르세요.\n\n');
           }
@@ -339,7 +342,9 @@ class McpConnector {
         if (v['closed'] == true || used >= idleMax) {
           _doneSeen.remove(id);
           _idle.remove(id);
-          final why = v['closed'] == true ? '사용자가 김팀장 앱에서 회의를 종료했어요.' : '후속 질문 대기 시간이 끝났어요. 후속 질문은 김팀장 앱에서 올리고 "Claude 다시 부르기"를 누르면 돼요.';
+          final why = v['cancelled'] == true
+              ? '사용자가 김팀장 앱에서 회의를 취소했어요.'
+              : v['closed'] == true ? '사용자가 김팀장 앱에서 회의를 종료했어요.' : '후속 질문 대기 시간이 끝났어요. 후속 질문은 김팀장 앱에서 올리고 "Claude 다시 부르기"를 누르면 돼요.';
           return _text('$prefix[완료] $why 더 기다리지 말고 멈추세요.${used == 0 ? '\n\n결론:\n${concl['text']}' : ''}', structured: structured);
         }
         final first = !_doneSeen.contains(id);
@@ -349,6 +354,13 @@ class McpConnector {
             '사용자에게 묻지 말고 바로 wait_next(meeting_id="$id")를 호출해 후속 질문을 기다리세요 '
             '(남은 대기 ${idleMax - used}회, 회당 약 ${waitStep.inSeconds}초). 사용자가 앱에서 "회의 종료"를 누르면 대기가 끝나요.'
             '${first ? '\n\n결론:\n${concl['text']}' : ''}',
+            structured: structured);
+      case 'held':
+        _polls.remove(id);
+        return _text('$prefix[일시 중지] 사용자가 김팀장 앱에서 회의를 일시 중지했어요. 사용자에게 알리고 멈추세요. 재개되면 김팀장 앱에서 다시 불러요.',
+            structured: structured);
+      case 'draft':
+        return _text('$prefix[준비 중] 아직 첫 안건이 없어요. 사용자가 김팀장 앱 회의방에서 안건을 보내면 시작돼요. wait_next(meeting_id="$id")로 기다리세요.',
             structured: structured);
       case 'paused':
         return _text('$prefix[멈춤] 참여 AI가 모두 사용 한도에 도달해 추가 결제 없이 멈췄어요. 사용자에게 알리고 멈추세요.\n\n${_lastNotice(v)}',
