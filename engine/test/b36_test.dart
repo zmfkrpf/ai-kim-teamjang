@@ -173,7 +173,7 @@ void main() {
     expect(after['followUps'], 0);
 
     // 진행 중인 AI 요청이 있을 때 취소 → 늦은 응답 버림
-    final g2 = g as SlowAdapter;
+    final g2 = g;
     final first = g2.started.first;
     final v2 = await client.post('/meetings', {
       'agenda': '안건2',

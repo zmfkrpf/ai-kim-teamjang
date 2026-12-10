@@ -14,6 +14,7 @@ const statusLabel = {
   'paused': '한도로 멈춤',
   'needsAttention': '확인 필요',
   'done': '완료',
+  'held': '일시 중지',
 };
 
 class KimHomeScreen extends StatefulWidget {
@@ -116,8 +117,8 @@ class _KimHomeScreenState extends State<KimHomeScreen> {
                     color: Colors.white,
                     margin: const EdgeInsets.only(bottom: 8),
                     child: ListTile(
-                      title: Text('${m['agenda']}', maxLines: 2, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(statusLabel['${m['status']}'] ?? '${m['status']}'),
+                      title: Text('${m['agenda']}'.trim().isEmpty ? '(안건 입력 전)' : '${m['agenda']}', maxLines: 2, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(m['cancelled'] == true ? '취소됨' : (statusLabel['${m['status']}'] ?? '${m['status']}')),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () async {
                         await Navigator.push(context, MaterialPageRoute(builder: (_) => KimRoomScreen(meetingId: '${m['id']}')));

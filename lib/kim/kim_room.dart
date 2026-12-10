@@ -57,6 +57,9 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
   String get _id => widget.meetingId;
   String get _status => '${_v?['status'] ?? ''}';
   bool get _done => _status == 'done';
+  bool get _draft => _status == 'draft';
+  bool get _cancelled => _v?['cancelled'] == true;
+  bool get _hold => _v?['hold'] == true;
   bool get _closed => _v?['closed'] == true;
   List get _members => (_v?['members'] as List?) ?? const [];
   bool get _hasClaude => _members.any((m) => m['kind'] == 'host');
@@ -126,7 +129,7 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
     try {
       await KimEngine.i.ensure();
       _apply(await KimEngine.i.get('/meetings/$_id'));
-      await _autoOpenClaude();
+      if (widget.justCreated) await _autoOpenClaude();
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     }
@@ -143,7 +146,7 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
 
   /// 새로 만든 회의라면 Claude 데스크톱을 한 번만 연다 (엔진이 '처음'이라고 답할 때만 — 연타·재진입 중복 방지)
   Future<void> _autoOpenClaude() async {
-    if (_autoOpenTried || !widget.justCreated || !_hasClaude || _v?['claudeOpenedAt'] != null) return;
+    if (_autoOpenTried || _draft || !_hasClaude || _v?['claudeOpenedAt'] != null) return;
     _autoOpenTried = true;
     final r = await KimEngine.i.post('/meetings/$_id/claude-opened');
     if (r is Map && r['meeting'] is Map) _apply(r['meeting']);
@@ -164,8 +167,38 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
   Future<void> _send() async {
     final t = _input.text.trim();
     if (t.isEmpty || _sending) return;
+    if (_draft) {
+      // 첫 안건: 엔진이 한 번만 시작한다 (연타·응답 유실 후 재시도해도 같음). 시작되면 Claude를 한 번만 연다
+      setState(() => _sending = true);
+      try {
+        final r = await KimEngine.i.post('/meetings/$_id/begin', {'agenda': t});
+        if (r is Map && r['meeting'] is Map) _apply(r['meeting']);
+        _input.clear();
+        await _autoOpenClaude();
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      } finally {
+        if (mounted) setState(() => _sending = false);
+      }
+      return;
+    }
     await _act(_done ? 'followup' : 'interject', {'text': t});
     _input.clear();
+  }
+
+  Future<void> _confirm(String title, String body, String ok, String path) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('닫기')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(ok)),
+        ],
+      ),
+    );
+    if (go == true) await _act(path);
   }
 
   Future<void> _openClaude() async {
@@ -239,8 +272,23 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
     if (_error != null) {
       return (icon: Icons.sync_problem, color: warn, text: '엔진 재연결 중…', todo: '잠시 기다려 주세요. 계속되면 앱을 다시 켜 주세요.', reopen: false, busy: true);
     }
+    if (_cancelled) return (icon: Icons.cancel_outlined, color: muted, text: '회의 취소됨', todo: '회의록은 남아 있어요. 이후 도착한 응답은 저장하지 않아요.', reopen: false, busy: false);
     if (_closed) return (icon: Icons.stop_circle_outlined, color: muted, text: '회의 종료됨', todo: null, reopen: false, busy: false);
+    if (_hold && _status != 'held' && _status != 'needsAttention') {
+      return (icon: Icons.pause_circle_outline, color: warn, text: '일시 중지 예약 · ${_mmss(elapsed ?? Duration.zero)}', todo: '현재 발언이 끝나면 멈춰요.', reopen: false, busy: true);
+    }
     switch (_status) {
+      case 'draft':
+        return (
+          icon: Icons.edit_outlined,
+          color: wait,
+          text: '첫 안건을 기다리는 중',
+          todo: _hasClaude ? '아래에 안건을 쓰고 보내면 회의가 시작되고 Claude 데스크톱이 열려요.' : '아래에 안건을 쓰고 보내면 회의가 시작돼요.',
+          reopen: false,
+          busy: false
+        );
+      case 'held':
+        return (icon: Icons.pause_circle_filled, color: warn, text: '일시 중지됨', todo: '"재개"를 누르면 다음 차례부터 이어 가요. 입력한 지시는 재개 뒤 반영돼요.', reopen: false, busy: false);
       case 'paused':
         return (icon: Icons.hourglass_disabled, color: bad, text: '사용 한도로 멈춤 (추가 결제 없음)', todo: '한도가 초기화된 뒤 이어 갈 수 있어요.', reopen: false, busy: false);
       case 'needsAttention':
@@ -316,7 +364,7 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
     final v = _v;
     return Scaffold(
       appBar: AppBar(
-        title: Text(v == null ? '회의' : '${v['agenda']}'.split('\n').first, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(v == null || '${v['agenda']}'.trim().isEmpty ? '새 회의' : '${v['agenda']}'.split('\n').first, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           if (v != null && _latestConclusion(v) != null)
             TextButton.icon(
@@ -326,6 +374,24 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
               },
               icon: const Icon(Icons.flag_outlined),
               label: const Text('최신 결론'),
+            ),
+          if (v != null && !_cancelled && !_hold && (_status == 'running' || _status == 'waitingHost'))
+            TextButton.icon(
+                onPressed: _sending ? null : () => _act('pause'), icon: const Icon(Icons.pause_circle_outline), label: const Text('일시 중지')),
+          if (v != null && !_cancelled && !_done && !_draft)
+            PopupMenuButton<String>(
+              tooltip: '중단·취소',
+              onSelected: (k) {
+                if (k == 'stop') {
+                  _confirm('즉시 중단할까요?', '진행 중인 요청을 끊어요. 이미 보낸 요청은 사용량이 쓰였을 수 있고, 결과를 알 수 없으면 "확인 필요"로 남기고 다시 보내지 않아요.', '즉시 중단', 'stop');
+                } else {
+                  _confirm('회의를 취소할까요?', '회의를 끝내요. 회의록은 남고, 이후 도착하는 응답은 저장하지 않아요.', '회의 취소', 'cancel');
+                }
+              },
+              itemBuilder: (_) => [
+                if (_status == 'running' || _status == 'waitingHost') const PopupMenuItem(value: 'stop', child: Text('즉시 중단')),
+                const PopupMenuItem(value: 'cancel', child: Text('회의 취소')),
+              ],
             ),
           if (v != null && _done && !_closed)
             TextButton.icon(
@@ -395,7 +461,8 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
             onPressed: _openClaude,
             child: const Text('Claude 다시 열기'),
           ),
-        if (_status == 'needsAttention') OutlinedButton(onPressed: _sending ? null : () => _act('resume'), child: const Text('재개')),
+        if (_status == 'needsAttention' || _status == 'held')
+          FilledButton.icon(onPressed: _sending ? null : () => _act('resume'), icon: const Icon(Icons.play_arrow), label: const Text('재개')),
       ]),
     );
   }
@@ -420,7 +487,8 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('안건', style: TextStyle(fontSize: 12, color: muted, fontWeight: FontWeight.w700)),
           const SizedBox(height: 2),
-          Text('${v['agenda']}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, height: 1.5)),
+          Text('${v['agenda']}'.trim().isEmpty ? '아직 안건이 없어요' : '${v['agenda']}',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, height: 1.5, color: '${v['agenda']}'.trim().isEmpty ? muted : ink)),
         ]),
       ),
     ];
@@ -576,7 +644,15 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
                 maxLines: 4,
                 textInputAction: TextInputAction.send,
                 onSubmitted: (_) => _send(),
-                decoration: InputDecoration(hintText: _done ? '후속 질문 (회의가 이어져요)' : '진행 중인 회의에 지시 추가'),
+                enabled: !_cancelled,
+                decoration: InputDecoration(
+                    hintText: _cancelled
+                        ? '취소된 회의예요'
+                        : _draft
+                            ? (_hasClaude ? '첫 안건 (보내면 회의 시작 · Claude 데스크톱이 열려요)' : '첫 안건 (보내면 회의 시작)')
+                            : _done
+                                ? '후속 질문 (회의가 이어져요)'
+                                : '진행 중인 회의에 지시 추가'),
               ),
             ),
             const SizedBox(width: 8),

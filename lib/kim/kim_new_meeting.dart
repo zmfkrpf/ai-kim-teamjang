@@ -15,7 +15,6 @@ class KimNewMeetingScreen extends StatefulWidget {
 }
 
 class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
-  final _agenda = TextEditingController();
   int _rounds = 2;
   bool _claude = true;
   late bool _gpt;
@@ -38,12 +37,6 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
     _gem = _gemKind != null;
   }
 
-  @override
-  void dispose() {
-    _agenda.dispose();
-    super.dispose();
-  }
-
   List<(String, String)> get _picked => [
         if (_claude) ('host', 'Claude'),
         if (_gpt && _gptOk) ('gpt', 'GPT'),
@@ -51,9 +44,8 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
       ];
 
   Future<void> _create() async {
-    final agenda = _agenda.text.trim();
     final picked = _picked;
-    final problem = agenda.isEmpty ? '안건을 적어 주세요' : (picked.length < 2 ? '회의에는 AI가 둘 이상 필요해요' : null);
+    final problem = picked.length < 2 ? '회의에는 AI가 둘 이상 필요해요' : null;
     if (problem != null) {
       setState(() => _error = problem);
       return;
@@ -66,7 +58,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
     });
     try {
       final v = await KimEngine.i.post('/meetings', {
-        'agenda': agenda,
+        'draft': true,
         'requestId': _requestId,
         'rounds': _rounds,
         'members': [for (final p in ordered) {'kind': p.$1, 'name': p.$2}],
@@ -87,12 +79,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('새 회의')),
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
-        TextField(
-          controller: _agenda,
-          minLines: 3,
-          maxLines: 8,
-          decoration: const InputDecoration(labelText: '안건', hintText: '예) 사무실 이전 후보 A·B 중 어디가 나을까?'),
-        ),
+        const Text('참여 AI와 PM을 고르고 회의방을 열어요. 안건은 회의방에서 입력해요.', style: TextStyle(color: muted, height: 1.45)),
         const SizedBox(height: 16),
         const Text('라운드', style: TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
@@ -143,13 +130,11 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
           ),
         const SizedBox(height: 16),
         if (_error != null) ...[NoteBox(_error!, warn: true, icon: Icons.error_outline), const SizedBox(height: 12)],
-        FilledButton(onPressed: _busy ? null : _create, child: Text(_busy ? '만드는 중…' : '회의 시작')),
-        if (_claude)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(4, 8, 4, 0),
-            child: Text('회의를 시작하면 Claude 데스크톱이 열려요. 미리 입력된 참여 문구를 한 번 보내면, 이후는 김팀장에서 이어 가요.',
-                style: TextStyle(fontSize: 13, color: muted, height: 1.45)),
-          ),
+        FilledButton(onPressed: _busy ? null : _create, child: Text(_busy ? '여는 중…' : '회의방 열기')),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(4, 8, 4, 0),
+          child: Text('회의방을 열 때는 AI를 부르지 않아요. 첫 안건을 보내면 회의가 시작돼요.', style: TextStyle(fontSize: 13, color: muted, height: 1.45)),
+        ),
       ]),
     );
   }
