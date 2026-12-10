@@ -134,6 +134,20 @@ Future<void> serve(KimPaths paths) async {
     adapterFor: adapterFor,
     log: (l) => _log(paths, l),
     onIdleExit: shutdown,
+    models: () async {
+      final out = <String, dynamic>{};
+      if (gptAuth.ready) {
+        try {
+          out['gpt'] = {'models': await GptAdapter(auth: gptAuth).availableModels()};
+        } catch (e) {
+          out['gpt'] = {'models': null, 'why': '모델 목록을 확인하지 못했어요 (구독 기본값 사용): $e'};
+        }
+      }
+      // agy: 모델 지정 옵션을 실측으로 확인하기 전까지는 구독 기본값만
+      out['agy'] = {'models': null, 'why': 'agy 모델 지정은 확인 중이라 구독 기본값을 써요'};
+      out['host'] = {'models': null, 'why': 'Claude 모델은 Claude 데스크톱에서 골라요'};
+      return out;
+    },
     whyNotReady: (kind) {
       final route = geminiRoute(vault);
       switch (kind) {

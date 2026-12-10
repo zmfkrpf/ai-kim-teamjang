@@ -76,7 +76,10 @@ class Member {
   /// 공급자가 알려준 초기화 시각. null이면 '초기화 시각 미확인' (자동 복귀하지 않음)
   DateTime? resetAt;
 
-  Member({required this.id, required this.name, this.mode = MemberMode.auto, this.paused = false, this.resetAt});
+  /// 사용자가 이 회의에서 고른 모델 (null이면 구독 기본값). 쓸 수 없으면 다른 모델로 바꾸지 않고 멈춘다.
+  final String? model;
+
+  Member({required this.id, required this.name, this.mode = MemberMode.auto, this.paused = false, this.resetAt, this.model});
 
   /// 지금 쓸 수 없는지. 초기화 시각을 아는 경우에만 그 시각 이후 자동 복귀한다.
   bool isPausedAt(DateTime now) {
@@ -95,6 +98,7 @@ class Member {
         'mode': mode.name,
         'paused': paused,
         'resetAt': resetAt?.toIso8601String(),
+        if (model != null) 'model': model,
       };
 
   factory Member.fromJson(Map<String, dynamic> j) => Member(
@@ -103,6 +107,7 @@ class Member {
         mode: MemberMode.values.byName(j['mode'] ?? 'auto'),
         paused: j['paused'] == true,
         resetAt: j['resetAt'] == null ? null : DateTime.parse(j['resetAt']),
+        model: j['model'] as String?,
       );
 }
 

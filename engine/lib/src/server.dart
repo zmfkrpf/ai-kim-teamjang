@@ -20,6 +20,9 @@ class EngineServer {
 
   /// 팀원 종류별로 지금 쓸 수 없는 이유 (화면 안내용, 없으면 null)
   final String? Function(String kind)? whyNotReady;
+
+  /// 선택 화면용 모델 목록 (구독 포함이 확인된 것만). 예: {"gpt": {"models": [...]}, "agy": {"models": null, "why": "..."}}
+  final Future<Map<String, dynamic>> Function()? models;
   final DateTime Function() now;
   final void Function(String line)? log;
 
@@ -51,6 +54,7 @@ class EngineServer {
     this.adapterTimeout = const Duration(seconds: 150),
     this.onIdleExit,
     this.whyNotReady,
+    this.models,
   }) : now = now ?? DateTime.now {
     final r = Random.secure();
     token = List.generate(32, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
@@ -241,7 +245,9 @@ class EngineServer {
     for (final x in list) {
       final kind = '${x['kind']}';
       final id = '$kind:${members.length + 1}';
-      members.add(Member(id: id, name: '${x['name'] ?? kind}', mode: kind == 'host' ? MemberMode.host : MemberMode.auto));
+      final model = x['model'] is String && (x['model'] as String).isNotEmpty ? x['model'] as String : null;
+      if (model != null && kind != 'gpt') throw _BadRequest('$kind 팀원은 아직 모델을 고를 수 없어요');
+      members.add(Member(id: id, name: '${x['name'] ?? kind}', mode: kind == 'host' ? MemberMode.host : MemberMode.auto, model: model));
       kinds[id] = kind;
       if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요. ${_notReady(kind)}');
     }
@@ -422,6 +428,9 @@ class EngineServer {
           _engine(id).followUp('${body['text'] ?? ''}');
           _kick(id);
           out = view(id);
+        case ('GET', ['models']):
+          // 선택 화면용 모델 목록 (모델 호출 없음). 확인할 수 없으면 null → 구독 기본값만
+          out = models == null ? <String, dynamic>{} : await models!();
         case ('POST', ['meetings', final id, 'begin']):
           // 준비 회의의 첫 안건. 이미 시작했으면 그대로 돌려준다 (연타·응답 유실 후 재시도)
           final e = _engine(id);

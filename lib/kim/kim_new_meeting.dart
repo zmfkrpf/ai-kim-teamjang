@@ -30,12 +30,21 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
   /// 사용자가 고른 Gemini 경로 하나만 준비된다 (자동 전환 없음)
   String? get _gemKind => widget.readiness['agy'] == true ? 'agy' : (widget.readiness['gemini'] == true ? 'gemini' : null);
 
+  Map<String, dynamic>? _models;
+  String? _gptModel; // null = 구독 기본값
+
   @override
   void initState() {
     super.initState();
     _gpt = _gptOk;
     _gem = _gemKind != null;
+    // 고를 수 있는 모델 (구독 포함이 확인된 것만, 모델 호출 없음). 실패하면 기본값만 보인다
+    KimEngine.i.get('/models').then((m) {
+      if (mounted && m is Map) setState(() => _models = Map<String, dynamic>.from(m));
+    }).catchError((_) {});
   }
+
+  List<String> get _gptModels => [for (final x in ((_models?['gpt'] as Map?)?['models'] as List?) ?? const []) '$x'];
 
   List<(String, String)> get _picked => [
         if (_claude) ('host', 'Claude'),
@@ -61,7 +70,9 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
         'draft': true,
         'requestId': _requestId,
         'rounds': _rounds,
-        'members': [for (final p in ordered) {'kind': p.$1, 'name': p.$2}],
+        'members': [
+          for (final p in ordered) {'kind': p.$1, 'name': p.$2, if (p.$1 == 'gpt' && _gptModel != null) 'model': _gptModel}
+        ],
         if (_gemKind == 'gemini' && _gem) 'notices': ['이 회의의 Gemini는 무료 키를 써요. 개인·민감 정보는 넣지 마세요.'],
       });
       if (!mounted) return;
@@ -97,7 +108,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Claude'),
-          subtitle: const Text('Claude 데스크톱에서 참여 문구를 한 번 보내면 참여해요'),
+          subtitle: const Text('Claude 데스크톱에서 참여 문구를 한 번 보내면 참여해요 · 모델은 Claude 데스크톱에서 골라요'),
           value: _claude,
           onChanged: (v) => setState(() => _claude = v),
         ),
@@ -108,11 +119,24 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
           value: _gpt && _gptOk,
           onChanged: _gptOk ? (v) => setState(() => _gpt = v) : null,
         ),
+        if (_gpt && _gptOk)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: DropdownButtonFormField<String?>(
+              initialValue: _gptModel,
+              decoration: const InputDecoration(labelText: 'GPT 모델', isDense: true),
+              items: [
+                const DropdownMenuItem<String?>(value: null, child: Text('구독 기본값')),
+                for (final m in _gptModels) DropdownMenuItem<String?>(value: m, child: Text(m)),
+              ],
+              onChanged: (v) => setState(() => _gptModel = v),
+            ),
+          ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Gemini'),
           subtitle: Text(switch (_gemKind) {
-            'agy' => 'Antigravity 구독 사용량',
+            'agy' => 'Antigravity 구독 사용량 · 모델: 구독 기본값',
             'gemini' => '무료 키 — 개인·민감 정보는 넣지 마세요',
             _ => '연결 안 됨 (첫 화면의 연결 점검 참고)',
           }),
@@ -128,6 +152,11 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
             selected: {picked.any((p) => p.$1 == _pm) ? _pm : picked.first.$1},
             onSelectionChanged: (s) => setState(() => _pm = s.first),
           ),
+        const Padding(
+          padding: EdgeInsets.only(top: 10),
+          child: Text('목록에는 구독에 포함된 모델만 보여요. 고른 모델을 쓸 수 없게 되면 다른 모델로 바꾸지 않고 멈춰요. 모델에 따라 사용 한도가 더 빨리 줄 수 있어요.',
+              style: TextStyle(fontSize: 12.5, color: muted, height: 1.45)),
+        ),
         const SizedBox(height: 16),
         if (_error != null) ...[NoteBox(_error!, warn: true, icon: Icons.error_outline), const SizedBox(height: 12)],
         FilledButton(onPressed: _busy ? null : _create, child: Text(_busy ? '여는 중…' : '회의방 열기')),

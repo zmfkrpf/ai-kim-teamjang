@@ -583,17 +583,26 @@ class GptAdapter implements Adapter {
 
   Uri _api(String sub) => apiBase.replace(path: '${apiBase.path}/$sub');
 
-  /// 이 계정에서 쓸 수 있는 모델 (서버가 준 순서 그대로, visibility == list만)
-  Future<String> pickModel(String token) async {
+  /// 이 계정·인증 경로에서 쓸 수 있는 모델 (서버가 준 순서 그대로, visibility == list만)
+  Future<List<String>> listModels(String token) async {
     final req = await _http.getUrl(_api('models'));
     req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     final (status, j) = await GptAuth._read(await req.close());
     if (status != 200) throw StateError('모델 목록 오류 $status');
     final list = j['models'] as List? ?? const [];
-    for (final m in list) {
-      if (m is Map && m['visibility'] == 'list' && m['slug'] is String) return m['slug'];
-    }
-    throw StateError('쓸 수 있는 GPT 모델이 없어요');
+    return [
+      for (final m in list)
+        if (m is Map && m['visibility'] == 'list' && m['slug'] is String) m['slug'] as String
+    ];
+  }
+
+  /// 선택 화면용: 로그인된 계정의 모델 목록 (모델 호출 없음)
+  Future<List<String>> availableModels() async => listModels(await auth.accessToken());
+
+  Future<String> pickModel(String token) async {
+    final l = await listModels(token);
+    if (l.isEmpty) throw StateError('쓸 수 있는 GPT 모델이 없어요');
+    return l.first;
   }
 
   @override
@@ -613,12 +622,21 @@ class GptAdapter implements Adapter {
       return e.terminal ? Unavailable('ChatGPT 다시 로그인이 필요해요: ${e.message}') : Failed('ChatGPT 토큰 갱신 실패: ${e.message}');
     }
     if (task.expired) return late;
+    final String use;
+    final chosen = task.member.model;
     try {
-      model ??= await pickModel(token);
+      if (chosen != null) {
+        // 사용자가 고른 모델: 지금 허용 목록에 없으면 다른 모델로 바꾸지 않고 멈춘다 (fail-closed)
+        if (!(await listModels(token)).contains(chosen)) {
+          return Unavailable('선택한 GPT 모델 "$chosen"을(를) 이 계정에서 지금 쓸 수 없어요. 다른 모델로 자동 전환하지 않아요. 새 회의에서 기본 모델을 고르세요');
+        }
+        use = chosen;
+      } else {
+        use = model ??= await pickModel(token);
+      }
     } catch (e) {
       return Failed('GPT 모델 확인 실패: $e');
     }
-    final use = model!;
     var refreshed = false;
     var waits = 0;
     for (var attempt = 0; attempt < 6; attempt++) {

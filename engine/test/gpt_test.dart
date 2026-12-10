@@ -186,9 +186,9 @@ class MockOpenAI {
   Future<void> close() => server.close(force: true);
 }
 
-TurnTask gptTask(Duration budget) {
+TurnTask gptTask(Duration budget, {String? model}) {
   final meeting = Meeting(id: 'g', agenda: '시험', order: ['gpt:1']);
-  final member = Member(id: 'gpt:1', name: 'GPT');
+  final member = Member(id: 'gpt:1', name: 'GPT', model: model);
   final turn = Turn(id: 1, meetingId: 'g', round: 1, memberId: member.id, kind: TurnKind.speech, attemptId: 'a');
   return TurnTask.snapshot(meeting: meeting, turn: turn, member: member, members: {member.id: member}, deadline: DateTime.now().add(budget));
 }
@@ -480,5 +480,24 @@ void main() {
     expect(concl.text, 'GPT 발언 2');
     expect(engine.meeting.turns.first.model, 'gpt-6-2026-11-01');
     expect(engine.meeting.turns.first.requestedModel, 'gpt-6');
+  });
+
+  group('build-36 모델 선택', () {
+    test('목록은 visibility=list 모델만 (모델 호출 없음)', () async {
+      await connect();
+      expect(await adapter().availableModels(), ['gpt-6']);
+      expect(mock.responseBodies, isEmpty);
+    });
+
+    test('고른 모델이 허용 목록에 있으면 그 모델로, 없으면 다른 모델로 바꾸지 않고 멈춘다', () async {
+      await connect();
+      final ok = await adapter().perform(gptTask(const Duration(seconds: 20), model: 'gpt-6'));
+      expect(ok, isA<Spoke>());
+      expect(mock.responseBodies.single['model'], 'gpt-6');
+      final no = await adapter().perform(gptTask(const Duration(seconds: 20), model: 'gpt-9-pro'));
+      expect(no, isA<Unavailable>());
+      expect((no as Unavailable).reason, contains('자동 전환하지 않아요'));
+      expect(mock.responseBodies.length, 1); // 요청 0건 추가
+    });
   });
 }
