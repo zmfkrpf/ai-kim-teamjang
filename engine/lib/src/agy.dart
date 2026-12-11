@@ -160,6 +160,39 @@ class AgySetup {
 
   static final Map<String, bool> _helpCache = {};
 
+  /// `agy models`로 고를 수 있는 Gemini 모델 목록을 읽는다 (모델 호출 없음).
+  /// Gemini 팀원이므로 gemini-* 모델만 (오케스트레이터·다른 회사 모델 제외). 읽지 못하면 빈 목록.
+  List<({String id, String label})> listModels() {
+    final exe = executable;
+    if (exe == null) return const [];
+    try {
+      final r = Process.runSync(exe, const ['models'],
+          environment: Map<String, String>.of(env)..removeWhere((k, _) => AgyAdapter.scrubbedEnv.contains(k.toUpperCase())),
+          includeParentEnvironment: false,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8);
+      if (r.exitCode != 0) return const [];
+      return parseModels('${r.stdout}');
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<({String id, String label})> parseModels(String out) {
+    final ansi = RegExp(r'\x1B\[[0-9;?]*[A-Za-z]');
+    final row = RegExp(r'^([a-z0-9][a-z0-9.\-]*)\s{2,}(.+?)\s*$');
+    final list = <({String id, String label})>[];
+    for (final raw in out.replaceAll('\r', '').split('\n')) {
+      final line = raw.replaceAll(ansi, '').replaceAll(RegExp(r'^[^a-z0-9]+'), '');
+      final m = row.firstMatch(line);
+      if (m == null) continue;
+      final id = m.group(1)!;
+      if (!id.startsWith('gemini-') || id.contains('orchestrator')) continue;
+      list.add((id: id, label: m.group(2)!));
+    }
+    return list;
+  }
+
   /// 시험용: --help 확인 결과 캐시를 비운다
   static void clearHelpCache() => _helpCache.clear();
 
@@ -245,6 +278,11 @@ class AgyAdapter implements Adapter {
     final why = setup.blocker;
     if (why != null) return Unavailable(why);
     final exe = setup.executable!;
+    // 사용자가 고른 모델: 지금 목록에 없으면 다른 모델로 바꾸지 않고 멈춘다 (fail-closed)
+    final chosen = task.member.model ?? model;
+    if (task.member.model != null && !setup.listModels().any((m) => m.id == task.member.model)) {
+      return Unavailable('선택한 Gemini 모델 "${task.member.model}"을(를) 지금 agy에서 쓸 수 없어요. 다른 모델로 자동 전환하지 않아요. 새 회의에서 기본 모델을 고르세요');
+    }
     const head = 'AI김팀장 회의에 참석한 Gemini 팀원으로서 아래 과업을 한국어로 수행하세요. '
         '도구(파일·명령·웹)는 쓰지 말고 답변만 작성하세요.';
     final prompt = '$head\n\n${task.instructions}';
@@ -272,7 +310,7 @@ class AgyAdapter implements Adapter {
         // 이번 실행에만: 모든 도구 금지 + 크레딧 사용 끔 (사용자의 agy 기본 설정은 바꾸지 않음)
         '--settings',
         jsonEncode(sessionSettings),
-        if (model != null) ...['--model', model!],
+        if (chosen != null) ...['--model', chosen],
       ];
       // 종량제 API 키·클라우드 변수는 넘기지 않는다
       final childEnv = Map<String, String>.of(Platform.environment)..removeWhere((k, _) => scrubbedEnv.contains(k.toUpperCase()));
@@ -299,7 +337,7 @@ class AgyAdapter implements Adapter {
       final stdoutText = (await out).trim();
       final stderrText = (await err).trim();
       _logExit(task, code!, stderrText);
-      return _interpret(code!, stdoutText, stderrText);
+      return _interpret(code!, stdoutText, stderrText, chosen);
     } on ProcessException catch (e) {
       return Unavailable('agy를 실행하지 못했어요: ${e.message}');
     } finally {
@@ -319,7 +357,7 @@ class AgyAdapter implements Adapter {
     }
   }
 
-  TurnResult _interpret(int code, String stdoutText, String stderrText) {
+  TurnResult _interpret(int code, String stdoutText, String stderrText, [String? chosen]) {
     Map<String, dynamic>? env;
     try {
       env = Map<String, dynamic>.from(jsonDecode(stdoutText));
@@ -343,7 +381,7 @@ class AgyAdapter implements Adapter {
     if (code != 0 || status != 'SUCCESS') return Failed('agy 오류 (종료 코드 $code, 상태 $status): ${_short(env['error'] ?? stderrText)}');
     final text = '${env['response'] ?? ''}'.trim();
     if (text.isEmpty) return const Failed('agy가 빈 답을 냈어요 (저장하지 않음)');
-    return Spoke(text, model: model ?? 'agy 기본 모델');
+    return Spoke(text, model: chosen ?? 'agy 기본 모델');
   }
 
   static bool _isLimit(String t) =>

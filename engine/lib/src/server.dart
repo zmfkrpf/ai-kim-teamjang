@@ -246,7 +246,7 @@ class EngineServer {
       final kind = '${x['kind']}';
       final id = '$kind:${members.length + 1}';
       final model = x['model'] is String && (x['model'] as String).isNotEmpty ? x['model'] as String : null;
-      if (model != null && kind != 'gpt') throw _BadRequest('$kind 팀원은 아직 모델을 고를 수 없어요');
+      if (model != null && kind != 'gpt' && kind != 'agy') throw _BadRequest('$kind 팀원은 모델을 고를 수 없어요');
       members.add(Member(id: id, name: '${x['name'] ?? kind}', mode: kind == 'host' ? MemberMode.host : MemberMode.auto, model: model));
       kinds[id] = kind;
       if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요. ${_notReady(kind)}');

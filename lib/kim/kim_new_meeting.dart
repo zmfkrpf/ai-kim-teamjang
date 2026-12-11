@@ -32,6 +32,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
 
   Map<String, dynamic>? _models;
   String? _gptModel; // null = 구독 기본값
+  String? _gemModel; // agy 경로일 때만
 
   @override
   void initState() {
@@ -43,6 +44,9 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
       if (mounted && m is Map) setState(() => _models = Map<String, dynamic>.from(m));
     }).catchError((_) {});
   }
+
+  List<String> get _agyModels => [for (final x in ((_models?['agy'] as Map?)?['models'] as List?) ?? const []) '$x'];
+  String _agyLabel(String id) => '${((_models?['agy'] as Map?)?['labels'] as Map?)?[id] ?? id}';
 
   List<String> get _gptModels => [for (final x in ((_models?['gpt'] as Map?)?['models'] as List?) ?? const []) '$x'];
 
@@ -71,7 +75,13 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
         'requestId': _requestId,
         'rounds': _rounds,
         'members': [
-          for (final p in ordered) {'kind': p.$1, 'name': p.$2, if (p.$1 == 'gpt' && _gptModel != null) 'model': _gptModel}
+          for (final p in ordered)
+            {
+              'kind': p.$1,
+              'name': p.$2,
+              if (p.$1 == 'gpt' && _gptModel != null) 'model': _gptModel,
+              if (p.$1 == 'agy' && _gemModel != null) 'model': _gemModel,
+            }
         ],
         if (_gemKind == 'gemini' && _gem) 'notices': ['이 회의의 Gemini는 무료 키를 써요. 개인·민감 정보는 넣지 마세요.'],
       });
@@ -136,13 +146,26 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
           contentPadding: EdgeInsets.zero,
           title: const Text('Gemini'),
           subtitle: Text(switch (_gemKind) {
-            'agy' => 'Antigravity 구독 사용량 · 모델: 구독 기본값',
+            'agy' => 'Antigravity 구독 사용량',
             'gemini' => '무료 키 — 개인·민감 정보는 넣지 마세요',
             _ => '연결 안 됨 (첫 화면의 연결 점검 참고)',
           }),
           value: _gem && _gemKind != null,
           onChanged: _gemKind != null ? (v) => setState(() => _gem = v) : null,
         ),
+        if (_gem && _gemKind == 'agy' && _agyModels.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: DropdownButtonFormField<String?>(
+              initialValue: _gemModel,
+              decoration: const InputDecoration(labelText: 'Gemini 모델', isDense: true),
+              items: [
+                const DropdownMenuItem<String?>(value: null, child: Text('구독 기본값')),
+                for (final m in _agyModels) DropdownMenuItem<String?>(value: m, child: Text(_agyLabel(m))),
+              ],
+              onChanged: (v) => setState(() => _gemModel = v),
+            ),
+          ),
         const SizedBox(height: 8),
         const Text('PM (맨 먼저 발언하고 결론을 정리)', style: TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),

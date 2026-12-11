@@ -8,9 +8,9 @@ import 'dart:io';
 import 'package:kimteam_engine/kimteam_engine.dart';
 import 'package:test/test.dart';
 
-TurnTask agyTask(Duration budget, {String agenda = '회의실 대관안 비교'}) {
+TurnTask agyTask(Duration budget, {String agenda = '회의실 대관안 비교', String? model}) {
   final meeting = Meeting(id: 'a', agenda: agenda, order: ['agy:1']);
-  final member = Member(id: 'agy:1', name: 'Gemini');
+  final member = Member(id: 'agy:1', name: 'Gemini', model: model);
   final turn = Turn(id: 7, meetingId: 'a', round: 1, memberId: member.id, kind: TurnKind.speech, attemptId: 'x');
   return TurnTask.snapshot(meeting: meeting, turn: turn, member: member, members: {member.id: member}, deadline: DateTime.now().add(budget));
 }
@@ -160,6 +160,29 @@ void main() {
     expect(setup.blocker, contains('--settings'));
     expect(await adapter().perform(agyTask(const Duration(seconds: 10))), isA<Unavailable>());
     expect(File('${bin.path}/last_args').existsSync(), isFalse);
+  });
+
+  test('모델 목록: agy models에서 Gemini 모델만 읽고(모델 호출 없음), 고른 모델은 --model로 넘긴다 (build-36)', () async {
+    expect(setup.listModels().map((m) => m.id), ['gemini-4-neon-high', 'gemini-4-neon-low']);
+    expect(File('${bin.path}/last_args').existsSync(), isFalse);
+    final r = await adapter().perform(agyTask(const Duration(seconds: 10), model: 'gemini-4-neon-low'));
+    expect(r, isA<Spoke>());
+    expect((r as Spoke).model, 'gemini-4-neon-low');
+    final args = File('${bin.path}/last_args').readAsLinesSync();
+    expect(args[args.indexOf('--model') + 1], 'gemini-4-neon-low');
+  });
+
+  test('목록에 없는 모델을 고르면 다른 모델로 바꾸지 않고 실행 0건으로 멈춘다', () async {
+    final r = await adapter().perform(agyTask(const Duration(seconds: 10), model: 'gemini-9-ultra'));
+    expect(r, isA<Unavailable>());
+    expect((r as Unavailable).reason, contains('자동 전환하지 않아요'));
+    expect(File('${bin.path}/last_args').existsSync(), isFalse);
+  });
+
+  test('목록 파싱: 앞쪽 제어 문자·다른 회사 모델·오케스트레이터를 걸러낸다', () {
+    final l = AgySetup.parseModels('\x1B[Kgemini-4-neon-high          Gemini 4 Neon (High)\r\nclaude-opus-5-5-low   Claude Opus 5.5 (Low)\ngemini-pro-orchestrator   Orchestrator (Carbon)\n');
+    expect(l.map((m) => m.id), ['gemini-4-neon-high']);
+    expect(l.first.label, 'Gemini 4 Neon (High)');
   });
 
   test('계정이 바뀌면 기존 Never 확인을 다시 받는다', () async {

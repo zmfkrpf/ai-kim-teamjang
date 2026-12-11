@@ -143,8 +143,16 @@ Future<void> serve(KimPaths paths) async {
           out['gpt'] = {'models': null, 'why': '모델 목록을 확인하지 못했어요 (구독 기본값 사용): $e'};
         }
       }
-      // agy: 모델 지정 옵션을 실측으로 확인하기 전까지는 구독 기본값만
-      out['agy'] = {'models': null, 'why': 'agy 모델 지정은 확인 중이라 구독 기본값을 써요'};
+      // agy: 설치된 agy의 `models` 목록 중 Gemini 모델만 (모델 호출 없음)
+      if (agySetup.ready) {
+        final l = agySetup.listModels();
+        out['agy'] = l.isEmpty
+            ? {'models': null, 'why': 'agy 모델 목록을 읽지 못해 구독 기본값을 써요'}
+            : {
+                'models': [for (final m in l) m.id],
+                'labels': {for (final m in l) m.id: m.label},
+              };
+      }
       out['host'] = {'models': null, 'why': 'Claude 모델은 Claude 데스크톱에서 골라요'};
       return out;
     },
