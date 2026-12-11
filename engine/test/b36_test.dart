@@ -211,4 +211,31 @@ void main() {
     expect([for (final e in after['entries']) if (e['kind'] == 'speech') e], isEmpty);
     expect(after['status'], 'needsAttention');
   });
+
+  test('일시 중지 중 Claude는 추가 전송 없이 재개를 기다렸다가 이어 간다', () async {
+    final g = SlowAdapter('Gemini', delay: const Duration(milliseconds: 400));
+    await boot(g);
+    final v = await client.post('/meetings', {
+      'agenda': '안건',
+      'rounds': 1,
+      'members': [
+        {'kind': 'gemini', 'name': 'Gemini'},
+        {'kind': 'host', 'name': 'Claude'},
+      ],
+    });
+    final id = v['id'];
+    final host = EngineClient(port: server.port, token: server.token, clientId: 'mcp-1');
+    final m = McpConnector(engine: () async => host, waitStep: const Duration(seconds: 2), maxPolls: 5, idleMax: 3);
+    await client.post('/meetings/$id/pause');
+    var r = await m.call('wait_next', {'meeting_id': id});
+    String text(Map r) => ((r['content'] as List).first as Map)['text'] as String;
+    expect(text(r), contains('재개 대기'));
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 300), () => client.post('/meetings/$id/resume')));
+    final sw = Stopwatch()..start();
+    r = await m.call('wait_next', {'meeting_id': id});
+    expect(sw.elapsed, lessThan(const Duration(milliseconds: 1500)));
+    final s = r['structuredContent'] as Map;
+    expect(s['status'], 'waitingHost'); // 재개 뒤 곧바로 Claude 차례
+    host.close();
+  });
 }

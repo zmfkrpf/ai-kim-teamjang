@@ -319,10 +319,13 @@ class EngineServer {
   Future<Map<String, dynamic>> waitIdle(String id, Duration timeout) async {
     final e = _engine(id);
     final until = DateTime.now().add(timeout);
-    if (e.meeting.status == MeetingStatus.done && !e.meeting.closed) {
+    // 결론 뒤 대기(후속 질문·회의 종료) 또는 일시 중지 중 재개·취소 대기
+    final wasHeld = e.meeting.status == MeetingStatus.held;
+    if ((e.meeting.status == MeetingStatus.done && !e.meeting.closed) || wasHeld) {
       final got = Completer<void>();
       final sub = _events.stream.where((x) => x.meetingId == id).listen((_) {
-        if ((e.meeting.status != MeetingStatus.done || e.meeting.closed) && !got.isCompleted) got.complete();
+        final moved = wasHeld ? e.meeting.status != MeetingStatus.held : (e.meeting.status != MeetingStatus.done || e.meeting.closed);
+        if (moved && !got.isCompleted) got.complete();
       });
       try {
         await got.future.timeout(timeout);

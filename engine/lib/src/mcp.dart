@@ -35,6 +35,9 @@ class McpConnector {
   /// 마지막으로 본 상태가 '완료'인 회의 (다음 wait_next는 결론 뒤 대기)
   final Set<String> _doneSeen = {};
 
+  /// 일시 중지 중 재개를 기다린 횟수 (회의별)
+  final Map<String, int> _held = {};
+
   McpConnector({required this.engine, this.waitStep = const Duration(seconds: 50), this.maxPolls = 6, this.idleMax = 3});
 
   static const instructions = '김팀장 커넥터는 Claude가 Gemini 등 다른 AI와 자동으로 회의하게 해 줍니다. '
@@ -226,6 +229,12 @@ class McpConnector {
           return _render(w, prefix: pre);
         case 'wait_next':
           final id = '${args['meeting_id']}';
+          if (_held.containsKey(id)) {
+            // 일시 중지 중: 재개·취소가 오면 바로, 아니면 waitStep 뒤에 돌아온다 (추가 전송 없이 이어 가기)
+            _held[id] = _held[id]! + 1;
+            final w = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}&idle=1');
+            return _render(w);
+          }
           if (_doneSeen.contains(id)) {
             // 결론 뒤 대기: 후속 질문이나 '회의 종료'가 오면 바로, 아니면 waitStep 뒤에 돌아온다
             _idle[id] = (_idle[id] ?? 0) + 1;
@@ -317,6 +326,7 @@ class McpConnector {
       if (cur != null) 'turn_id': cur['turnId'],
       if (cur?['attemptId'] != null) 'attempt_id': cur!['attemptId'],
     };
+    if (v['status'] != 'held') _held.remove(id);
     if (v['status'] != 'done') {
       // 후속 질문으로 회의가 다시 진행되면 결론 뒤 대기 기록을 지운다
       _doneSeen.remove(id);
@@ -357,7 +367,16 @@ class McpConnector {
             structured: structured);
       case 'held':
         _polls.remove(id);
-        return _text('$prefix[일시 중지] 사용자가 김팀장 앱에서 회의를 일시 중지했어요. 사용자에게 알리고 멈추세요. 재개되면 김팀장 앱에서 다시 불러요.',
+        final used = _held[id] ?? 0;
+        if (used >= idleMax) {
+          _held.remove(id);
+          return _text('$prefix[일시 중지] 사용자가 김팀장 앱에서 회의를 일시 중지한 채 대기 시간이 끝났어요. 사용자에게 알리고 멈추세요. 재개하면 김팀장 앱에서 다시 불러요.',
+              structured: structured);
+        }
+        _held[id] = used;
+        return _text(
+            '$prefix[일시 중지·재개 대기] 사용자가 김팀장 앱에서 회의를 일시 중지했어요. 사용자에게 한 줄로 알린 뒤, 묻지 말고 바로 wait_next(meeting_id="$id")를 호출해 재개를 기다리세요 '
+            '(남은 대기 ${idleMax - used}회, 회당 약 ${waitStep.inSeconds}초). 재개되면 바로 이어서 진행해요.',
             structured: structured);
       case 'draft':
         return _text('$prefix[준비 중] 아직 첫 안건이 없어요. 사용자가 김팀장 앱 회의방에서 안건을 보내면 시작돼요. wait_next(meeting_id="$id")로 기다리세요.',
