@@ -330,8 +330,9 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
           icon: late ? Icons.timelapse : Icons.edit_note,
           color: late ? warn : wait,
           text: '$who $what · ${_mmss(elapsed ?? Duration.zero)}${late ? ' — 응답이 늦어요$limit' : ''}',
-          todo: null,
-          reopen: false,
+          // 독립 1라운드는 다른 AI가 먼저 쓰니, 그 사이에 Claude 참여를 미리 마치게 안내한다
+          todo: _hasClaude && !joined ? 'Claude 데스크톱에서 참여 문구를 보내기 1번 눌러 주세요. 그동안 다른 AI가 먼저 의견을 써요.' : null,
+          reopen: _hasClaude && !joined,
           busy: true
         );
       case 'done':
