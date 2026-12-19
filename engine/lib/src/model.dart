@@ -3,6 +3,8 @@ library;
 
 import 'dart:math';
 
+import 'prompt.dart';
+
 enum EntryKind { agenda, speech, interjection, notice, draftConclusion, conclusion }
 
 enum MeetingStatus {
@@ -258,12 +260,30 @@ class Meeting {
   /// Claude 커넥터가 이 회의에 처음 참여한 시각
   DateTime? hostJoinedAt;
 
+  /// 독립 1라운드: 1라운드에서는 다른 팀원의 1라운드 발언을 보여 주지 않는다 (앞 발언에 끌려가지 않게)
+  bool blindFirstRound = false;
+
+  /// 1라운드 발언 순서 (없으면 [order]). 독립 1라운드에서는 자동 AI가 먼저, Claude가 마지막.
+  List<String>? round1Order;
+
+  /// 회의 방식: quick(빠르게) · normal(보통) · deep(깊게). 발언 분량 안내에 쓴다.
+  String style = 'normal';
+
+  /// Claude가 참여하면 김팀장 앱 화면으로 돌아오기 (회의당 한 번)
+  bool returnToApp = false;
+
   Meeting({required this.id, required this.agenda, required this.order, this.rounds = 3});
 
   /// 후속 질문 라운드를 포함한 전체 라운드 수
   int get totalRounds => rounds + followUps;
 
   String get pmId => order.first;
+
+  /// 그 라운드의 발언 순서
+  List<String> orderFor(int round) => round == 1 && round1Order != null ? round1Order! : order;
+
+  /// 그 라운드가 독립 라운드인지 (서로의 같은 라운드 발언을 보지 않음)
+  bool isBlind(int round) => blindFirstRound && round == 1;
 
   /// 회의록 버전
   int get version => entries.length;
@@ -284,6 +304,10 @@ class Meeting {
         if (cancelled) 'cancelled': true,
         if (claudeOpenedAt != null) 'claudeOpenedAt': claudeOpenedAt!.toIso8601String(),
         if (hostJoinedAt != null) 'hostJoinedAt': hostJoinedAt!.toIso8601String(),
+        if (blindFirstRound) 'blindFirstRound': true,
+        if (round1Order != null) 'round1Order': round1Order,
+        if (style != 'normal') 'style': style,
+        if (returnToApp) 'returnToApp': true,
         'status': status.name,
         'entries': [for (final e in entries) e.toJson()],
         'pendingInterjections': pendingInterjections,
@@ -304,7 +328,11 @@ class Meeting {
       ..hold = j['hold'] == true
       ..cancelled = j['cancelled'] == true
       ..claudeOpenedAt = j['claudeOpenedAt'] == null ? null : DateTime.tryParse(j['claudeOpenedAt'])
-      ..hostJoinedAt = j['hostJoinedAt'] == null ? null : DateTime.tryParse(j['hostJoinedAt']);
+      ..hostJoinedAt = j['hostJoinedAt'] == null ? null : DateTime.tryParse(j['hostJoinedAt'])
+      ..blindFirstRound = j['blindFirstRound'] == true
+      ..round1Order = j['round1Order'] == null ? null : List<String>.from(j['round1Order'])
+      ..style = (j['style'] as String?) ?? 'normal'
+      ..returnToApp = j['returnToApp'] == true;
     m.entries.addAll([for (final e in (j['entries'] as List)) Entry.fromJson(Map<String, dynamic>.from(e))]);
     m.pendingInterjections.addAll(List<String>.from(j['pendingInterjections'] ?? const []));
     m.turns.addAll(turns);
@@ -350,38 +378,8 @@ class TurnTask {
     DateTime? deadline,
   }) {
     final conclude = turn.kind == TurnKind.conclusion;
-    final b = StringBuffer()
-      ..writeln('당신은 AI김팀장 회의에 참석한 ${member.name}입니다.')
-      ..writeln('안건: ${meeting.agenda}')
-      ..writeln()
-      ..writeln('지금까지의 회의록:');
-    for (final e in meeting.entries) {
-      if (e.kind == EntryKind.agenda || e.kind == EntryKind.draftConclusion) continue;
-      // 사용자용 운영 안내(데이터 활용·구독 사용 안내, 응답 모델 기록)는 AI에게 넘기지 않는다.
-      // 팀원별 오류·건너뜀 같은 진행 알림만 넘겨 결론에 반영하게 한다.
-      if (e.kind == EntryKind.notice && (e.memberId == null || e.text.contains('응답 모델'))) continue;
-      final who = switch (e.kind) {
-        EntryKind.interjection => '팀장님(사용자)',
-        EntryKind.notice => '알림',
-        _ => members[e.memberId]?.name ?? e.memberId ?? '',
-      };
-      b.writeln('- [${e.round}라운드] $who: ${e.text}');
-    }
-    b.writeln();
-    if (conclude) {
-      b.writeln('과업: 회의 전체를 검토해 합의된 결론, 남은 쟁점, 다음 할 일을 정리해 보고하세요. '
-          '팀장님(사용자)의 지시가 있다면 가장 최근 지시를 우선 반영하세요.');
-    } else {
-      b.writeln('과업: ${turn.round}라운드 당신 차례입니다. 앞선 발언을 검토하고 당신의 의견을 작성해 보고하세요. '
-          '팀장님(사용자)의 지시가 있다면 반드시 반영하세요.');
-    }
-    b
-      ..writeln()
-      ..writeln('작성 규칙:')
-      ..writeln('- 수식 기호(LaTeX, \$...\$, \\text 등)는 쓰지 말고 "120,000원 × 8시간 = 960,000원"처럼 일반 글자로 쓰세요.')
-      ..writeln('- 수치나 조건을 지적할 때는 근거가 된 안건·발언·지시 문장을 짧게 인용하세요.')
-      ..writeln('- 안건에 없는 조건을 쓸 때는 "가정"이라고 표시하세요.');
-    return TurnTask._(meeting.id, turn.id, turn.round, turn.attemptId!, member, conclude, b.toString(), deadline);
+    final text = buildInstructions(meeting: meeting, turn: turn, member: member, members: members);
+    return TurnTask._(meeting.id, turn.id, turn.round, turn.attemptId!, member, conclude, text, deadline);
   }
 }
 

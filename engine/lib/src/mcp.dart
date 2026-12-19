@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'agy.dart';
 import 'board_html.dart';
 import 'client.dart';
+import 'foreground.dart';
 import 'gemini.dart';
 import 'gpt.dart';
 
@@ -38,7 +39,49 @@ class McpConnector {
   /// 일시 중지 중 재개를 기다린 횟수 (회의별)
   final Map<String, int> _held = {};
 
-  McpConnector({required this.engine, this.waitStep = const Duration(seconds: 50), this.maxPolls = 6, this.idleMax = 3});
+  /// 김팀장 앱 화면을 앞으로 가져오는 방법 (시험에서 바꿔 끼움)
+  final ReturnResult Function(int pid) toFront;
+
+  /// 앱 화면으로 돌아오기를 이미 시도한 회의 (회의당 한 번)
+  final Set<String> _returned = {};
+
+  McpConnector({
+    required this.engine,
+    this.waitStep = const Duration(seconds: 50),
+    this.maxPolls = 6,
+    this.idleMax = 3,
+    this.toFront = bringAppToFront,
+  });
+
+  /// Claude가 앱에서 열린 회의에 처음 참여하면 김팀장 앱 화면으로 돌아간다 (회의당 한 번).
+  /// 사용자가 Claude에서 보내기·도구 허용을 마친 뒤에야 도구가 불리므로, 허용 창을 가리지 않는다.
+  Future<void> _maybeReturnToApp(EngineClient c, String id) async {
+    if (!_returned.add(id)) return;
+    try {
+      final v = Map<String, dynamic>.from(await c.get('/meetings/$id'));
+      final pid = v['appPid'];
+      final opened = DateTime.tryParse('${v['claudeOpenedAt']}');
+      final now = DateTime.tryParse('${v['now']}') ?? DateTime.now();
+      // 앱이 이 회의로 Claude를 연 지 15분 안일 때만 (직접 Claude에서 시작한 회의는 건드리지 않음)
+      if (v['returnToApp'] != true || pid is! int || opened == null || now.difference(opened) > const Duration(minutes: 15)) return;
+      final r = toFront(pid);
+      await c.post('/meetings/$id/app-return', {'result': r.name});
+    } catch (_) {
+      // 화면 전환은 편의 기능: 실패해도 회의는 그대로 진행
+    }
+  }
+
+  /// 독립 1라운드 진행 중에는 다른 팀원의 1라운드 발언을 빼고 보여 준다 (Claude도 남의 1라운드 의견을 보지 않게)
+  static Map<String, dynamic> _blindView(Map<String, dynamic> v) {
+    if (v['blindActive'] != true) return v;
+    return {
+      ...v,
+      'entries': [
+        for (final e in (v['entries'] as List))
+          if (!(e['kind'] == 'speech' && e['round'] == 1 && !'${e['memberId']}'.startsWith('host'))) e
+      ],
+    };
+  }
 
   static const instructions = '김팀장 커넥터는 Claude가 Gemini 등 다른 AI와 자동으로 회의하게 해 줍니다. '
       '사용자가 회의를 요청하면 start_meeting을 호출하세요. 도구 결과의 [다음 행동]을 사용자에게 묻지 말고 그대로 이어서 수행하세요. '
@@ -174,6 +217,8 @@ class McpConnector {
   Future<Map<String, dynamic>> call(String name, Map<String, dynamic> args) async {
     try {
       final c = await engine();
+      final mid = args['meeting_id'];
+      if (mid is String && mid.isNotEmpty) await _maybeReturnToApp(c, mid);
       switch (name) {
         case 'start_meeting':
           final ready = Map<String, dynamic>.from(await c.get('/readiness'));
@@ -265,15 +310,15 @@ class McpConnector {
           _polls[id] = 0;
           final v = await c.get('/meetings/$id/wait?timeout=${waitStep.inSeconds}');
           final r = _render(v, prefix: '[확인] 지시를 접수했어요. 다음 발언부터 모두에게 반영돼요.\n\n');
-          (r['structuredContent'] as Map<String, dynamic>?)?['board'] = v;
+          (r['structuredContent'] as Map<String, dynamic>?)?['board'] = _blindView(Map<String, dynamic>.from(v));
           return r;
         case 'show_board':
         case 'board_data':
-          final v = await c.get('/meetings/${args['meeting_id']}');
+          final v = _blindView(Map<String, dynamic>.from(await c.get('/meetings/${args['meeting_id']}')));
           return _text(name == 'show_board' ? '보드를 띄웠어요. 이어서 회의를 진행하세요.\n\n${_transcript(v)}' : _transcript(v),
               structured: {'board': v});
         case 'get_meeting':
-          final v = await c.get('/meetings/${args['meeting_id']}');
+          final v = _blindView(Map<String, dynamic>.from(await c.get('/meetings/${args['meeting_id']}')));
           return _text(_transcript(v));
         case 'resume_meeting':
           final id = '${args['meeting_id']}';
@@ -302,6 +347,7 @@ class McpConnector {
       };
 
   String _transcript(Map<String, dynamic> v) {
+    v = _blindView(v);
     final b = StringBuffer('안건: ${v['agenda']}\n상태: ${v['status']} (${v['round']}/${v['rounds']}라운드)\n\n');
     for (final e in (v['entries'] as List)) {
       final who = switch (e['kind']) {

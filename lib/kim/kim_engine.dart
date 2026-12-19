@@ -88,8 +88,8 @@ class KimEngine {
   }
 
   void _startBeat() {
-    _beat ??= Timer.periodic(const Duration(seconds: 15), (_) => post('/hello').catchError((_) => null));
-    post('/hello').catchError((_) => null);
+    _beat ??= Timer.periodic(const Duration(seconds: 15), (_) => post('/hello', {'pid': pid}).catchError((_) => null));
+    post('/hello', {'pid': pid}).catchError((_) => null);
   }
 
   Future<dynamic> get(String path, {Duration timeout = const Duration(seconds: 15)}) => _call('GET', path, null, timeout);

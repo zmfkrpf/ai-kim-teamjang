@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'model.dart';
+import 'providers.dart';
 import 'store.dart';
 import 'turn_engine.dart';
 
@@ -181,11 +182,12 @@ class EngineServer {
     final t = m.currentTurn;
     String? next;
     if (t != null && m.status != MeetingStatus.done && t.kind == TurnKind.speech) {
-      final i = m.order.indexOf(t.memberId);
-      if (i + 1 < m.order.length) {
-        next = m.members[m.order[i + 1]]?.name;
+      final order = m.orderFor(t.round);
+      final i = order.indexOf(t.memberId);
+      if (i + 1 < order.length) {
+        next = m.members[order[i + 1]]?.name;
       } else if (t.round < m.totalRounds) {
-        next = m.members[m.order.first]?.name;
+        next = m.members[m.orderFor(t.round + 1).first]?.name;
       } else {
         next = '${m.members[m.order.first]?.name} (결론)';
       }
@@ -204,6 +206,12 @@ class EngineServer {
       'now': now().toIso8601String(),
       'claudeOpenedAt': m.claudeOpenedAt?.toIso8601String(),
       'hostJoinedAt': m.hostJoinedAt?.toIso8601String(),
+      'style': m.style,
+      'blindFirstRound': m.blindFirstRound,
+      // 독립 1라운드 진행 중: Claude 커넥터는 다른 팀원의 1라운드 발언을 회의록에서 빼고 보여 준다
+      'blindActive': m.isBlind(1) && t != null && t.round == 1 && t.kind == TurnKind.speech && m.status != MeetingStatus.done,
+      'returnToApp': m.returnToApp,
+      'appPid': _appPid,
       'hostActive': (_hostActive[id] ?? 0) > 0,
       'hostSeenSecondsAgo': _hostSeen[id] == null ? null : now().difference(_hostSeen[id]!).inSeconds,
       'members': [for (final x in m.members.values) {...x.toJson(), 'kind': _kinds[id]?[x.id]}],
@@ -228,6 +236,7 @@ class EngineServer {
   }
 
   final Map<String, String> _byRequest = {};
+  int? _appPid;
   final Map<String, DateTime> _hostSeen = {};
   final Map<String, int> _hostActive = {};
 
@@ -250,13 +259,24 @@ class EngineServer {
       final kind = '${x['kind']}';
       final id = '$kind:${members.length + 1}';
       final model = x['model'] is String && (x['model'] as String).isNotEmpty ? x['model'] as String : null;
-      if (model != null && kind != 'gpt' && kind != 'agy') throw _BadRequest('$kind 팀원은 모델을 고를 수 없어요');
+      if (model != null && !canPickModel(kind)) throw _BadRequest('$kind 팀원은 모델을 고를 수 없어요');
       members.add(Member(id: id, name: '${x['name'] ?? kind}', mode: kind == 'host' ? MemberMode.host : MemberMode.auto, model: model));
       kinds[id] = kind;
       if (kind != 'host' && adapterFor(kind, id) == null) throw _BadRequest('$kind 팀원을 쓸 준비가 안 됐어요. ${_notReady(kind)}');
     }
     final id = 'm${now().millisecondsSinceEpoch.toRadixString(36)}${Random().nextInt(1296).toRadixString(36)}';
-    final meeting = Meeting(id: id, agenda: agenda, order: [for (final m in members) m.id], rounds: rounds)..requestId = requestId;
+    final style = switch (body['style']) { 'quick' => 'quick', 'deep' => 'deep', _ => 'normal' };
+    final meeting = Meeting(id: id, agenda: agenda, order: [for (final m in members) m.id], rounds: rounds)
+      ..requestId = requestId
+      ..style = style
+      // 독립 1라운드: 김팀장 앱은 새 회의마다 켜서 보낸다 (API 기본값은 예전 동작 유지)
+      ..blindFirstRound = body['independentFirstRound'] == true
+      ..returnToApp = body['returnToApp'] == true && members.any((m) => m.mode == MemberMode.host);
+    if (meeting.blindFirstRound) {
+      // 1라운드는 서로 보지 않으니 자동 AI를 먼저 돌리고, 사람 손이 필요한 Claude는 마지막에 둔다
+      final r1 = [for (final m in members) if (m.mode != MemberMode.host) m.id, for (final m in members) if (m.mode == MemberMode.host) m.id];
+      if (r1.join(',') != meeting.order.join(',')) meeting.round1Order = r1;
+    }
     if (requestId != null) _byRequest[requestId] = id;
     final e = TurnEngine(
       meeting: meeting,
@@ -395,11 +415,13 @@ class EngineServer {
         case ('GET', ['readiness']):
           // 어떤 AI 팀원을 지금 회의에 넣을 수 있는지 (모델 호출 없이 연결 정보만 확인)
           out = {
-            for (final k in const ['gpt', 'agy', 'gemini']) k: adapterFor(k, '$k:probe') != null,
-            'why': {for (final k in const ['gpt', 'agy', 'gemini']) k: whyNotReady?.call(k)},
+            for (final k in autoKinds) k: adapterFor(k, '$k:probe') != null,
+            'why': {for (final k in autoKinds) k: whyNotReady?.call(k)},
             'engineBuild': build,
           };
         case ('POST', ['hello']):
+          // 김팀장 앱 화면의 프로세스 번호 (Claude 참여 뒤 앱 화면으로 돌아올 때 Claude 커넥터가 씀)
+          if (client == 'kim-app' && body['pid'] is int) _appPid = body['pid'] as int;
           out = {'ok': true};
         case ('POST', ['bye']):
           if (client != null && _clients.remove(client) != null) log?.call('화면 연결 종료: $client');
@@ -412,6 +434,18 @@ class EngineServer {
           ];
         case ('POST', ['meetings']):
           out = createMeeting(body);
+        case ('GET', ['meetings', final id, 'activity']):
+          // 활동 기록: 언제 누가 무엇을 했는지 (회의록과 별도, 화면은 build-39)
+          final m = _engine(id).meeting;
+          final byTurn = {for (final t in m.turns) t.id: t};
+          out = [
+            for (final a in store.activity(id))
+              {
+                ...a,
+                if (a['turnId'] != null && byTurn[a['turnId']] case final t?) 'memberName': m.members[t.memberId]?.name,
+                if (a['turnId'] != null && byTurn[a['turnId']] case final t?) 'round': t.round,
+              }
+          ];
         case ('GET', ['meetings', final id]):
           out = view(id);
         case ('GET', ['meetings', final id, 'wait']):
@@ -460,6 +494,10 @@ class EngineServer {
         case ('POST', ['meetings', final id, 'claude-opened']):
           // 앱이 Claude 데스크톱을 열기 직전에 묻는다: 처음이면 true (열어도 됨), 이미 열었으면 false
           out = {'first': _engine(id).markClaudeOpened(), 'meeting': view(id)};
+        case ('POST', ['meetings', final id, 'app-return']):
+          // Claude 커넥터가 앱 화면으로 돌아오기를 시도한 결과 (활동 기록용)
+          _engine(id).markAppReturn('${body['result'] ?? ''}');
+          out = {'ok': true};
         case ('POST', ['meetings', final id, 'close']):
           _engine(id).close();
           out = view(id);

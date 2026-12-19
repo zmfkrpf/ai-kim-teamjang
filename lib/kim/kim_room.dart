@@ -500,7 +500,7 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
       final r = (e['round'] as num?)?.toInt() ?? 1;
       if (r != round) {
         round = r;
-        out.add(_roundHeader(r, es, i));
+        out.add(_roundHeader(r, es, i, blind: r == 1 && v['blindFirstRound'] == true));
       }
       if (kind == 'interjection' && '${e['text']}'.startsWith('후속 질문: ')) continue; // 머리에 이미 표시
       out.add(_entry(e, i, i == latest));
@@ -511,7 +511,7 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
     return out;
   }
 
-  Widget _roundHeader(int r, List<Map<String, dynamic>> es, int from) {
+  Widget _roundHeader(int r, List<Map<String, dynamic>> es, int from, {bool blind = false}) {
     String? follow;
     for (var j = from; j < es.length && ((es[j]['round'] as num?)?.toInt() ?? 1) == r; j++) {
       final t = '${es[j]['text']}';
@@ -521,10 +521,15 @@ class _KimRoomScreenState extends State<KimRoomScreen> {
       padding: const EdgeInsets.only(top: 18, bottom: 6),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Text('$r라운드', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: muted)),
+          Text(blind ? '$r라운드 · 독립 의견' : '$r라운드', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: muted)),
           const SizedBox(width: 8),
           const Expanded(child: Divider()),
         ]),
+        if (blind)
+          const Padding(
+            padding: EdgeInsets.only(top: 2),
+            child: Text('서로의 1라운드 답을 보지 않고 각자 쓴 의견이에요', style: TextStyle(fontSize: 11, color: muted)),
+          ),
         if (follow != null) _note('후속 질문', follow, const Color(0xFFFAF3E4), orange),
       ]),
     );

@@ -101,8 +101,8 @@ class TurnEngine {
 
   // ───────────── 저장 ─────────────
 
-  int _commit(String event, {List<Turn> turns = const [], int? turnId}) {
-    final seq = store.commit(meeting: meeting, turns: turns, event: event, turnId: turnId);
+  int _commit(String event, {List<Turn> turns = const [], int? turnId, String? detail}) {
+    final seq = store.commit(meeting: meeting, turns: turns, event: event, turnId: turnId, at: now(), detail: detail);
     onEvent?.call(EngineEvent(seq, meeting.id, event, turnId));
     return seq;
   }
@@ -182,7 +182,7 @@ class TurnEngine {
     _atomic(() {
       meeting.status = MeetingStatus.running;
       _add(EntryKind.agenda, meeting.agenda);
-      final t = _newTurn(1, meeting.order.first, TurnKind.speech);
+      final t = _newTurn(1, meeting.orderFor(1).first, TurnKind.speech);
       _commit('meeting_started', turns: [t], turnId: t.id);
     });
   }
@@ -205,9 +205,10 @@ class TurnEngine {
       final who = _concluder();
       return who == null ? null : _newTurn(last.round, who, TurnKind.conclusion);
     }
-    final i = meeting.order.indexOf(last.memberId);
-    if (i + 1 < meeting.order.length) return _newTurn(last.round, meeting.order[i + 1], TurnKind.speech);
-    if (last.round < meeting.totalRounds) return _newTurn(last.round + 1, meeting.order.first, TurnKind.speech);
+    final order = meeting.orderFor(last.round);
+    final i = order.indexOf(last.memberId);
+    if (i + 1 < order.length) return _newTurn(last.round, order[i + 1], TurnKind.speech);
+    if (last.round < meeting.totalRounds) return _newTurn(last.round + 1, meeting.orderFor(last.round + 1).first, TurnKind.speech);
     final who = _concluder();
     return who == null ? null : _newTurn(last.round, who, TurnKind.conclusion);
   }
@@ -340,7 +341,7 @@ class TurnEngine {
       ..prompt = null;
     meeting.status = MeetingStatus.needsAttention;
     _add(EntryKind.notice, '${m.name} 재연결 필요: $why. 다른 팀원이 대신 발언하지 않아요. 연결한 뒤 회의를 이어 가세요.', memberId: m.id);
-    _commit('needs_reconnect', turns: [t], turnId: t.id);
+    _commit('needs_reconnect', turns: [t], turnId: t.id, detail: why);
   }
 
   void _waitHost(Turn t) {
@@ -385,7 +386,7 @@ class TurnEngine {
         t.result = 'limit${detail == null ? '' : ': $detail'}';
         final when = resetAt == null ? '초기화 시각 미확인 · 확인 후 다시 참여시켜 주세요' : '초기화 예정 ${resetAt.toLocal()}';
         _add(EntryKind.notice, '${m.name}이(가) 사용 한도에 도달했어요. 추가 결제 없이 멈춰요 ($when).', memberId: m.id);
-        _commit('limit_hit', turns: [t], turnId: t.id);
+        _commit('limit_hit', turns: [t], turnId: t.id, detail: t.result);
       case Failed(:final message):
         t.status = TurnStatus.failed;
         t.result = message;
@@ -395,7 +396,7 @@ class TurnEngine {
         } else {
           _add(EntryKind.notice, '${m.name} 오류: $message (이번 차례는 건너뛰어요)', memberId: m.id);
         }
-        _commit('turn_failed', turns: [t], turnId: t.id);
+        _commit('turn_failed', turns: [t], turnId: t.id, detail: message);
     }
   }
 
@@ -518,6 +519,11 @@ class TurnEngine {
       _commit('claude_opened');
     });
     return true;
+  }
+
+  /// Claude 참여 뒤 김팀장 앱 화면으로 돌아오기를 시도한 결과 (front · flashed · noWindow · unsupported)
+  void markAppReturn(String result) {
+    _atomic(() => _commit('app_return', detail: result));
   }
 
   /// Claude 커넥터가 이 회의에 처음 참여했다

@@ -20,6 +20,9 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
   late bool _gpt;
   late bool _gem;
   String _pm = 'host';
+  // 회의 방식: quick(빠르게·1라운드) · normal(보통·2라운드) · deep(깊게·3라운드)
+  String _style = 'normal';
+  bool _returnToApp = true;
   bool _busy = false;
   // 이 화면에서 만드는 회의 하나에 붙는 요청 ID (연타·재시도해도 회의는 한 번만 생김)
   final String _requestId = '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1 << 32).toRadixString(36)}';
@@ -75,6 +78,9 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
         'draft': true,
         'requestId': _requestId,
         'rounds': _rounds,
+        'style': _style,
+        'independentFirstRound': true,
+        if (_claude) 'returnToApp': _returnToApp,
         'members': [
           for (final p in ordered)
             {
@@ -103,26 +109,47 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
         const Text('참여 AI와 PM을 고르고 회의방을 열어요. 안건은 회의방에서 입력해요.', style: TextStyle(color: muted, height: 1.45)),
         const SizedBox(height: 16),
-        const Text('라운드', style: TextStyle(fontWeight: FontWeight.w700)),
+        const Text('회의 방식', style: TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
-        SegmentedButton<int>(
+        SegmentedButton<String>(
           segments: const [
-            ButtonSegment(value: 1, label: Text('1')),
-            ButtonSegment(value: 2, label: Text('2')),
-            ButtonSegment(value: 3, label: Text('3')),
+            ButtonSegment(value: 'quick', label: Text('빠르게 · 1라운드')),
+            ButtonSegment(value: 'normal', label: Text('보통 · 2라운드')),
+            ButtonSegment(value: 'deep', label: Text('깊게 · 3라운드')),
           ],
-          selected: {_rounds},
-          onSelectionChanged: (s) => setState(() => _rounds = s.first),
+          selected: {_style},
+          onSelectionChanged: (s) => setState(() {
+            _style = s.first;
+            _rounds = switch (_style) { 'quick' => 1, 'deep' => 3, _ => 2 };
+          }),
         ),
+        const SizedBox(height: 6),
+        Text(
+            switch (_style) {
+                  'quick' => '각자 짧게 한 번씩 말하고 바로 결론을 내요. ',
+                  'deep' => '근거와 반론까지 세 번 주고받아요. 시간과 사용량이 더 들어요. ',
+                  _ => '두 번 주고받고 결론을 내요. ',
+                } +
+                '1라운드는 서로의 답을 보지 않고 각자 의견을 내요. 마지막에 PM이 6개 항목으로 결론을 정리해요.',
+            style: const TextStyle(fontSize: 12, color: muted, height: 1.4)),
         const SizedBox(height: 16),
         const Text('참여 AI', style: TextStyle(fontWeight: FontWeight.w700)),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Claude'),
-          subtitle: const Text('Claude 데스크톱에서 참여 문구를 한 번 보내면 참여해요 · 모델은 Claude 데스크톱에서 골라요'),
+          subtitle: const Text('첫 안건을 보내면 Claude 데스크톱이 열려요. 거기서 한 번 보내면 참여해요 · 모델은 Claude 데스크톱에서 골라요'),
           value: _claude,
           onChanged: (v) => setState(() => _claude = v),
         ),
+        if (_claude)
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text('Claude가 참여하면 김팀장 화면으로 돌아오기'),
+            value: _returnToApp,
+            onChanged: (v) => setState(() => _returnToApp = v ?? true),
+          ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('GPT'),

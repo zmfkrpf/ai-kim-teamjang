@@ -26,7 +26,10 @@ class EngineEvent {
 abstract class Store {
   /// 회의·차례·이벤트를 한 번에 확정한다. 중간에 실패하면 아무것도 남지 않는다.
   /// 확정된 이벤트 번호를 돌려준다.
-  int commit({required Meeting meeting, List<Turn> turns = const [], required String event, int? turnId});
+  int commit({required Meeting meeting, List<Turn> turns = const [], required String event, int? turnId, DateTime? at, String? detail});
+
+  /// 활동 기록 (오래된 것부터): seq, kind, turnId, at, detail
+  List<Map<String, dynamic>> activity(String meetingId);
 
   /// 차례 선점. ready 상태일 때만 running으로 바꾸고 이벤트를 남긴다 (한 번만 성공).
   bool claimTurn(Meeting meeting, Turn turn, String attemptId, String prompt, int version);
@@ -63,6 +66,10 @@ class SqliteStore implements Store {
         turn_id INTEGER
       );
     ''');
+    // build-37: 활동 기록용 시각·설명 칸 (예전 DB에도 추가)
+    final cols = {for (final r in db.select('PRAGMA table_info(events)')) r['name'] as String};
+    if (!cols.contains('at')) db.execute('ALTER TABLE events ADD COLUMN at TEXT');
+    if (!cols.contains('detail')) db.execute('ALTER TABLE events ADD COLUMN detail TEXT');
   }
 
   factory SqliteStore.open(String path) => SqliteStore(sqlite3.open(path));
@@ -89,21 +96,28 @@ class SqliteStore implements Store {
         [t.meetingId, t.id, t.status.name, t.attemptId, jsonEncode(t.toJson())],
       );
 
-  int _event(String meetingId, String kind, int? turnId) {
-    db.execute('INSERT INTO events(meeting_id, kind, turn_id) VALUES (?, ?, ?)', [meetingId, kind, turnId]);
+  int _event(String meetingId, String kind, int? turnId, DateTime? at, String? detail) {
+    db.execute('INSERT INTO events(meeting_id, kind, turn_id, at, detail) VALUES (?, ?, ?, ?, ?)',
+        [meetingId, kind, turnId, (at ?? DateTime.now()).toUtc().toIso8601String(), detail]);
     return db.lastInsertRowId;
   }
+
+  @override
+  List<Map<String, dynamic>> activity(String meetingId) => [
+        for (final r in db.select('SELECT seq, kind, turn_id, at, detail FROM events WHERE meeting_id = ? ORDER BY seq', [meetingId]))
+          {'seq': r['seq'], 'kind': r['kind'], 'turnId': r['turn_id'], 'at': r['at'], if (r['detail'] != null) 'detail': r['detail']}
+      ];
 
   /// 시험용: 커밋 직전에 끼어드는 실패
   void Function()? beforeCommitHook;
 
   @override
-  int commit({required Meeting meeting, List<Turn> turns = const [], required String event, int? turnId}) => _tx(() {
+  int commit({required Meeting meeting, List<Turn> turns = const [], required String event, int? turnId, DateTime? at, String? detail}) => _tx(() {
         _putMeeting(meeting);
         for (final t in turns) {
           _putTurn(t);
         }
-        final seq = _event(meeting.id, event, turnId);
+        final seq = _event(meeting.id, event, turnId, at, detail);
         beforeCommitHook?.call();
         return seq;
       });
