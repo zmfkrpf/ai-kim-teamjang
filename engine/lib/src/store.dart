@@ -96,7 +96,7 @@ class SqliteStore implements Store {
         [t.meetingId, t.id, t.status.name, t.attemptId, jsonEncode(t.toJson())],
       );
 
-  int _event(String meetingId, String kind, int? turnId, DateTime? at, String? detail) {
+  int _event(String meetingId, String kind, int? turnId, [DateTime? at, String? detail]) {
     db.execute('INSERT INTO events(meeting_id, kind, turn_id, at, detail) VALUES (?, ?, ?, ?, ?)',
         [meetingId, kind, turnId, (at ?? DateTime.now()).toUtc().toIso8601String(), detail]);
     return db.lastInsertRowId;

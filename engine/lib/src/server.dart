@@ -442,8 +442,8 @@ class EngineServer {
             for (final a in store.activity(id))
               {
                 ...a,
-                if (a['turnId'] != null && byTurn[a['turnId']] case final t?) 'memberName': m.members[t.memberId]?.name,
-                if (a['turnId'] != null && byTurn[a['turnId']] case final t?) 'round': t.round,
+                if (byTurn[a['turnId']] case final t?) 'memberName': m.members[t.memberId]?.name,
+                if (byTurn[a['turnId']] case final t?) 'round': t.round,
               }
           ];
         case ('GET', ['meetings', final id]):
