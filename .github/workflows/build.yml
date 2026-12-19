@@ -138,13 +138,22 @@ jobs:
         with:
           path: out
 
+      # 배포 파일 이름에 빌드 번호를 넣는다 (어느 버전인지 파일만 봐도 알 수 있게)
+      - name: Name files with build number
+        run: |
+          n=${{ github.run_number }}
+          mv out/windows/ai-kim-teamjang-windows.zip out/windows/ai-kim-teamjang-windows-build-$n.zip
+          mv out/windows/ai-kim-teamjang.mcpb out/windows/ai-kim-teamjang-build-$n.mcpb
+          mv out/android/ai-kim-teamjang.apk out/android/ai-kim-teamjang-build-$n.apk
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: AI김팀장 빌드 ${{ github.run_number }}
           make_latest: true
+          fail_on_unmatched_files: true
           files: |
-            out/windows/ai-kim-teamjang-windows.zip
-            out/windows/ai-kim-teamjang.mcpb
-            out/android/ai-kim-teamjang.apk
+            out/windows/ai-kim-teamjang-windows-build-${{ github.run_number }}.zip
+            out/windows/ai-kim-teamjang-build-${{ github.run_number }}.mcpb
+            out/android/ai-kim-teamjang-build-${{ github.run_number }}.apk

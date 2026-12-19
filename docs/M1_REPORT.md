@@ -6,7 +6,7 @@
 
 - 자동 테스트 **26건 통과** (Linux, `dart analyze --fatal-infos` 무결점). 기존 6건은 새 API에 맞춰 유지·보강하고, GPT 회귀 5건과 호스트 결론 개입·상한 타임아웃을 정규 테스트로 편입했다.
 - 윈도우 실행 점검 통과 (GitHub Actions windows-latest): DPAPI 암호화 왕복, 엔진 두 번 실행 시 1개만 유지, 커넥터→엔진 연결, 도구 응답에 토큰 미노출.
-- 배포물: 최신 릴리스에 `ai-kim-teamjang-windows.zip`(앱+엔진)과 `ai-kim-teamjang.mcpb`(Claude 데스크톱 확장) 포함.
+- 배포물: 최신 릴리스에 `ai-kim-teamjang-windows-build-N.zip`(앱+엔진)과 `ai-kim-teamjang-build-N.mcpb`(Claude 데스크톱 확장, N은 빌드 번호) 포함.
 
 ## 구현 내용
 
