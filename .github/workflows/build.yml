@@ -54,7 +54,7 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Windows app
-        run: flutter build windows --release
+        run: flutter build windows --release --dart-define=KIM_BUILD=${{ github.run_number }}
 
       - name: Build board connector
         shell: bash
@@ -75,7 +75,7 @@ jobs:
 
       - name: Build engine and Claude connector
         shell: pwsh
-        run: ./engine/tool/build_windows.ps1 -Out build/windows/x64/runner/Release -Mcpb ai-kim-teamjang.mcpb
+        run: ./engine/tool/build_windows.ps1 -Out build/windows/x64/runner/Release -Mcpb ai-kim-teamjang.mcpb -Build ${{ github.run_number }}
 
       - name: Smoke test engine on Windows
         shell: pwsh
@@ -122,7 +122,7 @@ jobs:
 
       - name: Build APK
         run: |
-          flutter build apk --release
+          flutter build apk --release --dart-define=KIM_BUILD=${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk ai-kim-teamjang.apk
 
       - uses: actions/upload-artifact@v4

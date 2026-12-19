@@ -171,16 +171,26 @@ class AgySetup {
           includeParentEnvironment: false,
           stdoutEncoding: utf8,
           stderrEncoding: utf8);
-      if (r.exitCode != 0) return const [];
-      return parseModels('${r.stdout}');
-    } catch (_) {
+      if (r.exitCode != 0) {
+        modelsWhy = 'agy models가 오류로 끝났어요 (종료 코드 ${r.exitCode})';
+        return const [];
+      }
+      final l = parseModels('${r.stdout}');
+      modelsWhy = l.isEmpty ? 'agy models 결과에서 Gemini 모델을 찾지 못했어요' : null;
+      return l;
+    } catch (e) {
+      modelsWhy = 'agy models를 실행하지 못했어요';
       return const [];
     }
   }
 
+  /// 마지막 listModels()가 빈 목록일 때 그 이유 (화면 안내용)
+  String? modelsWhy;
+
   static List<({String id, String label})> parseModels(String out) {
     final ansi = RegExp(r'\x1B\[[0-9;?]*[A-Za-z]');
-    final row = RegExp(r'^([a-z0-9][a-z0-9.\-]*)\s{2,}(.+?)\s*$');
+    // 이름과 설명 사이는 탭 한 칸, 공백 여러 칸, 또는 간격 없이 대문자로 시작하는 설명 (build-40: 실제 agy는 탭)
+    final row = RegExp(r'^([a-z0-9][a-z0-9.\-]*?[a-z0-9])(?:(?:\s+|(?=[A-Z]))(.+?))?\s*$');
     final list = <({String id, String label})>[];
     for (final raw in out.replaceAll('\r', '').split('\n')) {
       final line = raw.replaceAll(ansi, '').replaceAll(RegExp(r'^[^a-z0-9]+'), '');
@@ -188,7 +198,7 @@ class AgySetup {
       if (m == null) continue;
       final id = m.group(1)!;
       if (!id.startsWith('gemini-') || id.contains('orchestrator')) continue;
-      list.add((id: id, label: m.group(2)!));
+      list.add((id: id, label: m.group(2) ?? id));
     }
     return list;
   }

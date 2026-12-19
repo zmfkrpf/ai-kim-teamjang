@@ -185,6 +185,32 @@ void main() {
     expect(l.first.label, 'Gemini 4 Neon (High)');
   });
 
+  test('목록 파싱: 실제 agy 출력(탭 구분, 윈도우 줄바꿈)을 읽는다 (build-40)', () {
+    const real = 'gemini-4-neon-high\tGemini Neon (High)\r\n'
+        'gemini-4-neon-xhigh\tGemini Neon (XHigh)\r\n'
+        'gemini-4-neon-medium\tGemini Neon (Medium)\r\n'
+        'gemini-4-neon-low\tGemini Neon (Low)\r\n'
+        'gemini-4-carbon-medium\tGemini Carbon (Medium)\r\n'
+        'gemini-helium-high\tGemini Helium (High)\r\n'
+        'gemini-4-hydrogen-low\tGemini Hydrogen (Low)\r\n'
+        'gemini-pro-orchestrator-neon\tOrchestrator (Neon)\r\n'
+        'gemini-pro-orchestrator\tOrchestrator (Carbon)\r\n'
+        'claude-opus-5-5-low\tClaude Opus 5.5 (Low)\r\n'
+        'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\r\n';
+    final l = AgySetup.parseModels(real);
+    expect(l.map((m) => m.id), [
+      'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low',
+      'gemini-4-carbon-medium', 'gemini-helium-high', 'gemini-4-hydrogen-low',
+    ]);
+    expect(l[3].label, 'Gemini Neon (Low)');
+    // 간격 없이 붙어 나와도 대문자로 시작하는 설명에서 나눈다
+    expect(AgySetup.parseModels('gemini-4-neon-lowGemini Neon (Low)').single.id, 'gemini-4-neon-low');
+    // 설명 없이 이름만 있어도 읽는다
+    expect(AgySetup.parseModels('gemini-4-neon-low\n').single.label, 'gemini-4-neon-low');
+    // 안내 문구는 모델로 읽지 않는다
+    expect(AgySetup.parseModels('Fetching available models...\n'), isEmpty);
+  });
+
   test('계정이 바뀌면 기존 Never 확인을 다시 받는다', () async {
     Directory('${home.path}/.gemini').createSync(recursive: true);
     final accounts = File('${home.path}/.gemini/google_accounts.json')..writeAsStringSync('{"active": "a@example.com"}');

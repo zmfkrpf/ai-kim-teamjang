@@ -7,6 +7,9 @@ import 'kim_engine.dart';
 import 'kim_new_meeting.dart';
 import 'kim_room.dart';
 
+// 앱 빌드 번호 (CI가 --dart-define=KIM_BUILD=N 으로 넣음)
+const appBuild = String.fromEnvironment('KIM_BUILD', defaultValue: 'dev');
+
 const statusLabel = {
   'draft': '준비',
   'running': '진행 중',
@@ -72,6 +75,8 @@ class _KimHomeScreenState extends State<KimHomeScreen> {
           ),
           const SizedBox(width: 10),
           const Text('AI김팀장', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 20)),
+          const SizedBox(width: 8),
+          const Text('build-$appBuild', style: TextStyle(fontSize: 12, color: muted)),
         ]),
         actions: [
           if (KimEngine.supported) IconButton(tooltip: '새로고침', onPressed: _loading ? null : _load, icon: const Icon(Icons.refresh)),
@@ -92,6 +97,13 @@ class _KimHomeScreenState extends State<KimHomeScreen> {
                   const SizedBox(height: 8),
                   OutlinedButton(onPressed: _load, child: const Text('다시 연결')),
                   const SizedBox(height: 12),
+                ],
+                if (_ready != null && appBuild != 'dev' && '${_ready!['engineBuild']}' != appBuild) ...[
+                  NoteBox(
+                      '예전 엔진(${_ready!['engineBuild'] == null ? '이전 빌드' : 'build-${_ready!['engineBuild']}'})이 아직 켜져 있어요. '
+                      '이 화면은 build-$appBuild예요. 앱을 닫고 작업 관리자에서 kimteam-engine을 끝낸 뒤 다시 실행해 주세요.',
+                      warn: true),
+                  const SizedBox(height: 8),
                 ],
                 if (_ready != null) _checkCard(_ready!),
                 const SizedBox(height: 14),
@@ -155,7 +167,7 @@ class _KimHomeScreenState extends State<KimHomeScreen> {
         const Text('연결 점검', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
         const Text('모델을 부르지 않고 연결 설정만 확인해요', style: TextStyle(fontSize: 11, color: muted)),
         const SizedBox(height: 6),
-        row('Claude (Claude 데스크톱)', true, '회의를 만든 뒤 "Claude 연결"을 누르고 Claude 데스크톱에서 한 번 보내면 참여해요'),
+        row('Claude (Claude 데스크톱)', true, '첫 안건을 보내면 Claude 데스크톱이 열려요. 거기서 한 번 보내면 참여해요'),
         row('GPT (ChatGPT 로그인)', r['gpt'] == true, r['gpt'] == true ? null : '${why['gpt'] ?? ''}'),
         if (r['gemini'] != true)
           row('Gemini (구독 · Antigravity)', r['agy'] == true, r['agy'] == true ? null : '${why['agy'] ?? ''}'),

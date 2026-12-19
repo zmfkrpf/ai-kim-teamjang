@@ -1,7 +1,7 @@
 # 김팀장 엔진·커넥터 윈도우 빌드 (GitHub Actions에서 실행)
 #   -Out : 실행 파일을 둘 폴더
 #   -Mcpb: 만들 .mcpb 경로
-param([Parameter(Mandatory)] [string]$Out, [Parameter(Mandatory)] [string]$Mcpb, [string]$Version = "0.3.0")
+param([Parameter(Mandatory)] [string]$Out, [Parameter(Mandatory)] [string]$Mcpb, [string]$Version = "0.3.0", [string]$Build = "dev")
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 $Out = [System.IO.Path]::GetFullPath($Out)
@@ -9,8 +9,8 @@ $Mcpb = [System.IO.Path]::GetFullPath($Mcpb)
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Push-Location $PSScriptRoot/..
 dart pub get
-dart compile exe bin/kimteam_engine.dart -o "$Out/kimteam.exe"
-dart compile exe bin/kimteam_mcp.dart -o "$Out/kimteam-mcp.exe"
+dart compile exe --define=KIM_BUILD=$Build bin/kimteam_engine.dart -o "$Out/kimteam.exe"
+dart compile exe --define=KIM_BUILD=$Build bin/kimteam_mcp.dart -o "$Out/kimteam-mcp.exe"
 Pop-Location
 
 # 창 없는 엔진: 같은 실행 파일의 PE 서브시스템 값만 GUI(2)로 바꾼다

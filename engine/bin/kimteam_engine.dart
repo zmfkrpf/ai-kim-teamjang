@@ -10,6 +10,8 @@ import 'dart:io';
 import 'package:kimteam_engine/kimteam_engine.dart';
 
 const version = '0.3.0';
+// 릴리스 빌드 번호 (CI가 --define=KIM_BUILD=N 으로 넣음)
+const build = String.fromEnvironment('KIM_BUILD', defaultValue: 'dev');
 
 Future<void> main(List<String> args) async {
   final paths = KimPaths.standard()..ensure();
@@ -134,6 +136,7 @@ Future<void> serve(KimPaths paths) async {
     adapterFor: adapterFor,
     log: (l) => _log(paths, l),
     onIdleExit: shutdown,
+    build: build,
     models: () async {
       final out = <String, dynamic>{};
       if (gptAuth.ready) {
@@ -147,7 +150,7 @@ Future<void> serve(KimPaths paths) async {
       if (agySetup.ready) {
         final l = agySetup.listModels();
         out['agy'] = l.isEmpty
-            ? {'models': null, 'why': 'agy 모델 목록을 읽지 못해 구독 기본값을 써요'}
+            ? {'models': null, 'why': '${agySetup.modelsWhy ?? 'agy 모델 목록을 읽지 못했어요'} — 구독 기본값을 써요'}
             : {
                 'models': [for (final m in l) m.id],
                 'labels': {for (final m in l) m.id: m.label},
@@ -178,9 +181,9 @@ Future<void> serve(KimPaths paths) async {
   // 접속 정보는 사용자 폴더에만 쓴다 (토큰은 로그에 쓰지 않음)
   final info = paths.engineInfo;
   final tmp = File('${info.path}.tmp')
-    ..writeAsStringSync(jsonEncode({'port': server.port, 'token': server.token, 'pid': pid, 'version': version}), flush: true);
+    ..writeAsStringSync(jsonEncode({'port': server.port, 'token': server.token, 'pid': pid, 'version': version, 'build': build}), flush: true);
   tmp.renameSync(info.path);
-  _log(paths, '엔진 시작 v$version (포트 ${server.port}, pid $pid)');
+  _log(paths, '엔진 시작 v$version build-$build (포트 ${server.port}, pid $pid)');
   for (final w in devWarnings(paths)) {
     _log(paths, w);
   }

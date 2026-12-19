@@ -23,6 +23,9 @@ class EngineServer {
 
   /// 선택 화면용 모델 목록 (구독 포함이 확인된 것만). 예: {"gpt": {"models": [...]}, "agy": {"models": null, "why": "..."}}
   final Future<Map<String, dynamic>> Function()? models;
+
+  /// 엔진 빌드 번호 (화면이 예전 엔진에 붙었는지 알려 주는 용도)
+  final String? build;
   final DateTime Function() now;
   final void Function(String line)? log;
 
@@ -55,6 +58,7 @@ class EngineServer {
     this.onIdleExit,
     this.whyNotReady,
     this.models,
+    this.build,
   }) : now = now ?? DateTime.now {
     final r = Random.secure();
     token = List.generate(32, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
@@ -393,6 +397,7 @@ class EngineServer {
           out = {
             for (final k in const ['gpt', 'agy', 'gemini']) k: adapterFor(k, '$k:probe') != null,
             'why': {for (final k in const ['gpt', 'agy', 'gemini']) k: whyNotReady?.call(k)},
+            'engineBuild': build,
           };
         case ('POST', ['hello']):
           out = {'ok': true};

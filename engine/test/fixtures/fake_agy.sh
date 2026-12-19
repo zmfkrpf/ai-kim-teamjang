@@ -2,8 +2,11 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 mode="$(cat "$here/mode")"
 if [ "$1" = "models" ]; then
-  printf '\033[Kgemini-4-neon-high          Gemini 4 Neon (High)\n'
-  printf 'gemini-4-neon-low           Gemini 4 Neon (Low)\n'
+  # 실제 agy(윈도우)처럼: 안내 문구는 stderr, 목록은 stdout에 '이름<탭>설명'
+  printf 'Fetching available models...\n' >&2
+  printf '\033[Kgemini-4-neon-high\tGemini Neon (High)\n'
+  printf 'gemini-4-neon-low\tGemini Neon (Low)\n'
+  printf 'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n'
   printf 'gemini-pro-orchestrator     Orchestrator (Carbon)\n'
   printf 'claude-opus-5-5-high        Claude Opus 5.5 (High)\n'
   exit 0

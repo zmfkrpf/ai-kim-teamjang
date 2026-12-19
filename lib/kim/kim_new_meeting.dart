@@ -46,6 +46,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
   }
 
   List<String> get _agyModels => [for (final x in ((_models?['agy'] as Map?)?['models'] as List?) ?? const []) '$x'];
+  String? get _agyWhy => (_models?['agy'] as Map?)?['why'] as String?;
   String _agyLabel(String id) => '${((_models?['agy'] as Map?)?['labels'] as Map?)?[id] ?? id}';
 
   List<String> get _gptModels => [for (final x in ((_models?['gpt'] as Map?)?['models'] as List?) ?? const []) '$x'];
@@ -165,6 +166,12 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
               ],
               onChanged: (v) => setState(() => _gemModel = v),
             ),
+          ),
+        if (_gem && _gemKind == 'agy' && _models != null && _agyModels.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text('Gemini 모델: ${_agyWhy ?? '목록을 읽지 못했어요 — 구독 기본값을 써요'}',
+                style: const TextStyle(fontSize: 12, color: muted)),
           ),
         const SizedBox(height: 8),
         const Text('PM (맨 먼저 발언하고 결론을 정리)', style: TextStyle(fontWeight: FontWeight.w700)),
