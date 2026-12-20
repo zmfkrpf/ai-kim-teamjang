@@ -27,7 +27,8 @@ class _KimClaudeCliScreenState extends State<KimClaudeCliScreen> {
 
   Future<void> _load() async {
     try {
-      final s = await KimEngine.i.get('/claude-cli');
+      // 로그인 상태 확인(claude auth status)까지 하므로 넉넉히 기다린다
+      final s = await KimEngine.i.get('/claude-cli', timeout: const Duration(seconds: 45));
       if (mounted) setState(() => _s = Map<String, dynamic>.from(s as Map));
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
