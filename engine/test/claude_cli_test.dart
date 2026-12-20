@@ -34,7 +34,10 @@ void main() {
     paths = KimPaths(Directory('${root.path}/김팀장 데이터 폴더'))..ensure();
     final script = File('${bin.path}/claude')..writeAsStringSync(File('test/fixtures/fake_claude.sh').readAsStringSync());
     Process.runSync('chmod', ['+x', script.path]);
-    setup = ClaudeCliSetup(paths, env: {'KIMTEAM_CLAUDE': script.path, 'HOME': home.path, 'PATH': '/usr/bin:/bin'});
+    setup = ClaudeCliSetup(paths,
+        env: {'KIMTEAM_CLAUDE': script.path, 'HOME': home.path, 'PATH': '/usr/bin:/bin'},
+        managedDir: '${root.path}/managed',
+        registry: () => const []);
     mode('ok');
     auth('claude.ai');
   });
@@ -43,7 +46,7 @@ void main() {
   ClaudeCliAdapter adapter() => ClaudeCliAdapter(setup: setup, log: logs.add);
 
   Future<void> turnOn() async {
-    setup.enable(acceptedNotice: true, creditsOff: true);
+    await setup.enable(acceptedNotice: true, creditsOff: true);
     final r = await setup.selfTest();
     expect(r['ok'], isTrue, reason: '$r');
   }
@@ -55,20 +58,20 @@ void main() {
     expect(calls(), 0);
   });
 
-  test('켜려면 고지 확인과 Usage credits 꺼짐 확인이 모두 필요하다', () {
+  test('켜려면 고지 확인과 Usage credits 꺼짐 확인이 모두 필요하다', () async {
     expect(() => setup.enable(acceptedNotice: true, creditsOff: false), throwsArgumentError);
     expect(() => setup.enable(acceptedNotice: false, creditsOff: true), throwsArgumentError);
     expect(setup.enabled, isFalse);
-    setup.enable(acceptedNotice: true, creditsOff: true);
+    await setup.enable(acceptedNotice: true, creditsOff: true);
     expect(setup.enabled, isTrue);
     expect(setup.blocker, contains('연결 점검')); // 점검 전에는 회의에 못 씀
   });
 
   test('연결 점검: 설치·로그인·단건 응답·외부 파일 차단을 통과하면 회의에 쓸 수 있다', () async {
-    setup.enable(acceptedNotice: true, creditsOff: true);
+    await setup.enable(acceptedNotice: true, creditsOff: true);
     final r = await setup.selfTest();
     expect(r['ok'], isTrue);
-    expect([for (final s in r['steps'] as List) s['name']], ['설치·버전', '구독 로그인', '단건 응답', '외부 파일 접근 차단']);
+    expect([for (final s in r['steps'] as List) s['name']], ['설치·버전', '과금 경로 점검', '구독 로그인', '계정 확인', '단건 응답', '외부 파일 접근 차단']);
     expect(calls(), 2); // 짧은 요청 2번
     expect(setup.ready, isTrue);
     expect(paths.scratch.listSync(), isEmpty); // 시험용 파일·폴더는 지움
@@ -79,7 +82,8 @@ void main() {
     final r = await adapter().perform(cliTask(const Duration(seconds: 10), agenda: '한글 안건 "따옴표" & \$HOME'));
     expect(r, isA<Spoke>());
     expect((r as Spoke).text, 'Claude 자동 답변입니다');
-    expect(r.model, 'claude-sonnet-5-5'); // 출력 토큰이 가장 많은 모델
+    expect(r.model, 'Claude Code 설정'); // 요청: 김팀장은 모델을 고르지 않음
+    expect(r.modelVersion, 'claude-haiku-5-5, claude-sonnet-5-5 (여러 모델 사용)'); // 여럿이면 단정하지 않고 모두
     final args = File('${bin.path}/last_args').readAsStringSync();
     expect(args, startsWith('-p\n'));
     for (final f in ['--safe-mode', '--strict-mcp-config', '--no-session-persistence', '--output-format\njson', '--permission-mode\ndontAsk']) {
@@ -135,7 +139,7 @@ void main() {
 
   test('필요한 옵션이 없는 버전이면 켜도 쓰지 않는다', () async {
     mode('nosafe');
-    setup.enable(acceptedNotice: true, creditsOff: true);
+    await setup.enable(acceptedNotice: true, creditsOff: true);
     expect(setup.toolBlocker, contains('--safe-mode'));
     final r = await setup.selfTest();
     expect(r['ok'], isFalse);
@@ -144,7 +148,7 @@ void main() {
   });
 
   test('도구 차단이 안 되는 CLI면 연결 점검에서 걸러 회의에 쓰지 않는다', () async {
-    setup.enable(acceptedNotice: true, creditsOff: true);
+    await setup.enable(acceptedNotice: true, creditsOff: true);
     mode('leak');
     final r = await setup.selfTest();
     expect(r['ok'], isFalse);
@@ -159,7 +163,7 @@ void main() {
     await turnOn();
     setup.disable();
     expect(setup.enabled, isFalse);
-    setup.enable(acceptedNotice: true, creditsOff: true);
+    await setup.enable(acceptedNotice: true, creditsOff: true);
     expect(setup.verified, isFalse);
   });
 }

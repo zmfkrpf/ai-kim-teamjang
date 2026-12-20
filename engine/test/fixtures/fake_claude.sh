@@ -3,7 +3,10 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 mode="$(cat "$here/mode" 2>/dev/null || echo ok)"
 auth="$(cat "$here/auth" 2>/dev/null || echo claude.ai)"
-if [ "$1" = "--version" ]; then echo "2.1.350 (Claude Code)"; exit 0; fi
+if [ "$1" = "--version" ]; then
+  if [ -f "$here/version" ]; then cat "$here/version"; else echo "2.1.350 (Claude Code)"; fi
+  exit 0
+fi
 if [ "$1" = "--help" ]; then
   echo "Usage: claude [options] [command] [prompt]"
   echo "  -p, --print                     Print response and exit"
@@ -21,12 +24,15 @@ fi
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
   echo x >> "$here/auth_calls"
   if [ "$auth" = "none" ]; then printf '{"loggedIn":false,"authMethod":"none"}'; exit 1; fi
-  printf '{"loggedIn":true,"authMethod":"%s","apiProvider":"firstParty"}' "$auth"; exit 0
+  # 시험에서 auth_json 파일로 계정·만료 시각을 바꿔 끼운다
+  if [ -f "$here/auth_json" ]; then cat "$here/auth_json"; exit 0; fi
+  printf '{"loggedIn":true,"authMethod":"%s","email":"jeff@example.com","orgId":"org-1"}' "$auth"; exit 0
 fi
 # -p 실행: 지시문은 표준 입력으로 받는다
 cat > "$here/last_stdin"
 pwd > "$here/last_cwd"
 printf '%s\n' "$@" > "$here/last_args"
+env > "$here/last_env"
 echo x >> "$here/calls"
 case "$mode" in
   ok) printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":900,"num_turns":1,"result":"Claude 자동 답변입니다","session_id":"s1","total_cost_usd":0.012,"modelUsage":{"claude-haiku-5-5":{"inputTokens":40,"outputTokens":3},"claude-sonnet-5-5":{"inputTokens":900,"outputTokens":120}}}' ;;

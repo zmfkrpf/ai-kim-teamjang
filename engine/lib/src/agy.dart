@@ -391,7 +391,7 @@ class AgyAdapter implements Adapter {
     if (code != 0 || status != 'SUCCESS') return Failed('agy 오류 (종료 코드 $code, 상태 $status): ${_short(env['error'] ?? stderrText)}');
     final text = '${env['response'] ?? ''}'.trim();
     if (text.isEmpty) return const Failed('agy가 빈 답을 냈어요 (저장하지 않음)');
-    return Spoke(text, model: chosen ?? 'agy 기본 모델');
+    return Spoke(text, model: chosen ?? '구독 기본값');
   }
 
   static bool _isLimit(String t) =>

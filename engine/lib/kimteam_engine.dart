@@ -4,6 +4,7 @@ library;
 export 'src/agy.dart';
 export 'src/board_html.dart';
 export 'src/claude_cli.dart';
+export 'src/claude_guard.dart';
 export 'src/client.dart';
 export 'src/foreground.dart';
 export 'src/gemini.dart';

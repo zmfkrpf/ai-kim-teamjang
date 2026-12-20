@@ -38,6 +38,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
   String? get _gemKind => widget.readiness['agy'] == true ? 'agy' : (widget.readiness['gemini'] == true ? 'gemini' : null);
 
   Map<String, dynamic>? _models;
+  bool _modelsFailed = false;
   String? _gptModel; // null = 구독 기본값
   String? _gemModel; // agy 경로일 때만
 
@@ -47,9 +48,12 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
     _gpt = _gptOk;
     _gem = _gemKind != null;
     // 고를 수 있는 모델 (구독 포함이 확인된 것만, 모델 호출 없음). 실패하면 기본값만 보인다
-    KimEngine.i.get('/models').then((m) {
+    // agy models·GPT 목록 확인이 느릴 수 있어 넉넉히 기다린다
+    KimEngine.i.get('/models', timeout: const Duration(seconds: 45)).then((m) {
       if (mounted && m is Map) setState(() => _models = Map<String, dynamic>.from(m));
-    }).catchError((_) {});
+    }).catchError((_) {
+      if (mounted) setState(() => _modelsFailed = true);
+    });
   }
 
   List<String> get _agyModels => [for (final x in ((_models?['agy'] as Map?)?['models'] as List?) ?? const []) '$x'];
@@ -217,14 +221,17 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
               onChanged: (v) => setState(() => _gemModel = v),
             ),
           ),
-        if (_gem && _gemKind == 'agy' && _models != null && _agyModels.isEmpty)
+        if (_gem && _gemKind == 'agy' && _agyModels.isEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text('Gemini 모델: ${_agyWhy ?? '목록을 읽지 못했어요 — 구독 기본값을 써요'}',
+            child: Text(
+                _models == null && !_modelsFailed
+                    ? 'Gemini 모델: 목록을 불러오는 중…'
+                    : 'Gemini 모델: ${_modelsFailed ? '목록을 불러오지 못했어요 — 구독 기본값을 써요' : (_agyWhy ?? '목록을 읽지 못했어요 — 구독 기본값을 써요')}',
                 style: const TextStyle(fontSize: 12, color: muted)),
           ),
         const SizedBox(height: 8),
-        const Text('PM (맨 먼저 발언하고 결론을 정리)', style: TextStyle(fontWeight: FontWeight.w700)),
+        const Text('PM (결론을 정리)', style: TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         if (picked.isNotEmpty)
           SegmentedButton<String>(

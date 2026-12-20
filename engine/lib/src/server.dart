@@ -476,7 +476,7 @@ class EngineServer {
           out = view(id);
         case ('GET', ['claude-cli']):
           out = claudeCli == null ? {'available': false} : await claudeCli!('status', body);
-        case ('POST', ['claude-cli', final action]) when const {'enable', 'disable', 'selftest'}.contains(action):
+        case ('POST', ['claude-cli', final action]) when const {'enable', 'disable', 'selftest', 'login'}.contains(action):
           if (claudeCli == null) throw _BadRequest('이 엔진에는 Claude Code 자동 참여가 없어요');
           out = await claudeCli!(action, body);
         case ('GET', ['models']):

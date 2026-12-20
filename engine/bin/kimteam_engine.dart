@@ -83,6 +83,9 @@ Future<void> serve(KimPaths paths) async {
     return;
   }
 
+  // 새 빌드가 처음 켜질 때 회의 DB를 열기 전에 백업한다 (로그인 정보는 복사하지 않음)
+  final backup = backupDatabase(paths, build);
+  if (backup != null) _log(paths, '회의 DB 백업: $backup');
   final store = SqliteStore.open(paths.database);
   final vault = Vault(paths);
   final geminiByMember = <String, Adapter>{};
@@ -147,8 +150,16 @@ Future<void> serve(KimPaths paths) async {
     claudeCli: (action, body) async {
       switch (action) {
         case 'enable':
-          cliSetup.enable(acceptedNotice: body['acceptedNotice'] == true, creditsOff: body['creditsOff'] == true);
-          _log(paths, 'Claude Code 자동 참여 켬 (고지·Usage credits 꺼짐 확인)');
+          try {
+            await cliSetup.enable(acceptedNotice: body['acceptedNotice'] == true, creditsOff: body['creditsOff'] == true);
+          } on StateError catch (e) {
+            return {...await cliSetup.status(), 'error': e.message};
+          }
+          _log(paths, 'Claude Code 자동 참여 켬 (고지·Usage credits 꺼짐 확인, 계정은 해시로만 저장)');
+        case 'login':
+          final why = await cliSetup.openLogin(onClosed: () => _log(paths, 'Claude Code 로그인 창 닫힘 → 상태 다시 확인'));
+          if (why != null) return {...await cliSetup.status(checkAuth: false), 'error': why};
+          return cliSetup.status(checkAuth: false);
         case 'disable':
           cliSetup.disable();
           _log(paths, 'Claude Code 자동 참여 끔');
@@ -157,7 +168,7 @@ Future<void> serve(KimPaths paths) async {
           _log(paths, 'Claude Code 연결 점검: ${r['ok'] == true ? '통과' : '실패'}');
           return {...r, 'status': await cliSetup.status(checkAuth: false)};
       }
-      return cliSetup.status(checkAuth: action == 'status');
+      return cliSetup.status();
     },
     models: () async {
       final out = <String, dynamic>{};
@@ -670,4 +681,41 @@ class _FakeGemini implements Adapter {
   @override
   Future<TurnResult> perform(TurnTask task) async =>
       Spoke(task.conclude ? '모의 결론' : '모의 Gemini ${task.round}라운드 발언');
+}
+
+
+/// 빌드가 바뀌어 처음 켜질 때 회의 DB(+wal·shm)를 backups 폴더에 복사한다. 최근 5개만 남긴다.
+/// 로그인 정보(secrets)는 복사하지 않는다. 백업했으면 파일 이름, 아니면 null.
+String? backupDatabase(KimPaths paths, String build) {
+  if (build == 'dev') return null;
+  try {
+    final db = File(paths.database);
+    if (!db.existsSync()) return null;
+    final sep = Platform.pathSeparator;
+    final dir = Directory('${paths.root.path}${sep}backups')..createSync(recursive: true);
+    final marker = File('${dir.path}$sep.last-build');
+    if (marker.existsSync() && marker.readAsStringSync().trim() == build) return null;
+    final t = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final stamp = '${t.year}${two(t.month)}${two(t.day)}-${two(t.hour)}${two(t.minute)}';
+    final name = 'kimteam-before-build-$build-$stamp.sqlite';
+    db.copySync('${dir.path}$sep$name');
+    for (final ext in const ['-wal', '-shm']) {
+      final f = File('${paths.database}$ext');
+      if (f.existsSync()) f.copySync('${dir.path}$sep$name$ext');
+    }
+    marker.writeAsStringSync(build);
+    // 오래된 백업 정리 (최근 5개)
+    final olds = dir.listSync().whereType<File>().where((f) => f.path.endsWith('.sqlite')).toList()
+      ..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+    for (final f in olds.skip(5)) {
+      for (final ext in const ['', '-wal', '-shm']) {
+        final x = File('${f.path}$ext');
+        if (x.existsSync()) x.deleteSync();
+      }
+    }
+    return name;
+  } catch (_) {
+    return null;
+  }
 }
