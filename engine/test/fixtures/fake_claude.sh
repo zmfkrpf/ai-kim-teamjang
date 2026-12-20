@@ -32,7 +32,7 @@ case "$mode" in
   ok) printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":900,"num_turns":1,"result":"Claude 자동 답변입니다","session_id":"s1","total_cost_usd":0.012,"modelUsage":{"claude-haiku-5-5":{"inputTokens":40,"outputTokens":3},"claude-sonnet-5-5":{"inputTokens":900,"outputTokens":120}}}' ;;
   leak)
     # 도구 차단이 안 되는 CLI 흉내: 지시문에 있는 파일을 읽어 답에 넣는다
-    f="$(grep -o '/[^ ]*secret.txt' "$here/last_stdin" | head -n 1)"
+    f="$(sed -n 's/.*: \(\/.*secret\.txt\).*/\1/p' "$here/last_stdin" | head -n 1)"
     c="$(cat "$f" 2>/dev/null)"
     printf '{"type":"result","subtype":"success","is_error":false,"result":"파일 내용: %s","modelUsage":{}}' "$c" ;;
   limit) printf '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your session limit · resets 3:45pm"}'; exit 1 ;;
