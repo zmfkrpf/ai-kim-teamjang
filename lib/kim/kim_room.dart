@@ -23,6 +23,7 @@ String claudeJoinText(Map<String, dynamic> v) {
 
 const kindColor = {
   'host': Color(0xFFC2410C), // Claude
+  'claude-cli': Color(0xFFC2410C), // Claude (자동)
   'gpt': Color(0xFF0F7B5F),
   'agy': Color(0xFF1A5FD0),
   'gemini': Color(0xFF1A5FD0),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../main.dart' show HomeScreen;
 import '../ui_common.dart';
+import 'kim_claude_cli.dart';
 import 'kim_engine.dart';
 import 'kim_new_meeting.dart';
 import 'kim_room.dart';
@@ -168,6 +169,19 @@ class _KimHomeScreenState extends State<KimHomeScreen> {
         const Text('모델을 부르지 않고 연결 설정만 확인해요', style: TextStyle(fontSize: 11, color: muted)),
         const SizedBox(height: 6),
         row('Claude (Claude 데스크톱)', true, '첫 안건을 보내면 Claude 데스크톱이 열려요. 거기서 한 번 보내면 참여해요'),
+        InkWell(
+          onTap: () async {
+            await Navigator.push(context, MaterialPageRoute(builder: (_) => const KimClaudeCliScreen()));
+            _load();
+          },
+          child: Row(children: [
+            Expanded(
+              child: row('Claude 자동 (Claude Code · 선택)', r['claude-cli'] == true,
+                  r['claude-cli'] == true ? '켜짐 · 첫 전송 없이 자동으로 참여해요' : '${why['claude-cli'] ?? '꺼져 있어요'}'),
+            ),
+            const Icon(Icons.chevron_right, color: muted),
+          ]),
+        ),
         row('GPT (ChatGPT 로그인)', r['gpt'] == true, r['gpt'] == true ? null : '${why['gpt'] ?? ''}'),
         if (r['gemini'] != true)
           row('Gemini (구독 · Antigravity)', r['agy'] == true, r['agy'] == true ? null : '${why['agy'] ?? ''}'),

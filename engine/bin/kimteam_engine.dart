@@ -90,6 +90,8 @@ Future<void> serve(KimPaths paths) async {
   Adapter? gpt;
   final agySetup = AgySetup(paths);
   Adapter? agy;
+  final cliSetup = ClaudeCliSetup(paths);
+  Adapter? cli;
 
   Adapter? adapterFor(String kind, String memberId) {
     // CI 점검 전용: 실제 공급자 없이 성공 경로를 확인한다
@@ -103,6 +105,11 @@ Future<void> serve(KimPaths paths) async {
       // 사용자가 구독 경로를 골랐고, 설치·크레딧 끔 확인이 끝났고, 설정상 문제가 없을 때만
       if (geminiRoute(vault) != 'agy' || !agySetup.ready) return null;
       return agy ??= _Delayed(AgyAdapter(setup: agySetup, log: (l) => _log(paths, l)), paths);
+    }
+    if (kind == 'claude-cli') {
+      // 선택형: 사용자가 켜고(고지·Usage credits 꺼짐 확인) 연결 점검을 통과한 경우에만. 로그인은 차례마다 확인
+      if (!cliSetup.ready) return null;
+      return cli ??= _Delayed(ClaudeCliAdapter(setup: cliSetup, log: (l) => _log(paths, l)), paths);
     }
     if (kind == 'gemini') {
       // 사용자가 무료 키 경로를 직접 골랐고, 무료 등급·결제 미연결을 확인한 키만 쓴다
@@ -137,6 +144,21 @@ Future<void> serve(KimPaths paths) async {
     log: (l) => _log(paths, l),
     onIdleExit: shutdown,
     build: build,
+    claudeCli: (action, body) async {
+      switch (action) {
+        case 'enable':
+          cliSetup.enable(acceptedNotice: body['acceptedNotice'] == true, creditsOff: body['creditsOff'] == true);
+          _log(paths, 'Claude Code 자동 참여 켬 (고지·Usage credits 꺼짐 확인)');
+        case 'disable':
+          cliSetup.disable();
+          _log(paths, 'Claude Code 자동 참여 끔');
+        case 'selftest':
+          final r = await cliSetup.selfTest();
+          _log(paths, 'Claude Code 연결 점검: ${r['ok'] == true ? '통과' : '실패'}');
+          return {...r, 'status': await cliSetup.status(checkAuth: false)};
+      }
+      return cliSetup.status(checkAuth: action == 'status');
+    },
     models: () async {
       final out = <String, dynamic>{};
       if (gptAuth.ready) {
@@ -157,6 +179,7 @@ Future<void> serve(KimPaths paths) async {
               };
       }
       out['host'] = {'models': null, 'why': 'Claude 모델은 Claude 데스크톱에서 골라요'};
+      out['claude-cli'] = {'models': null, 'why': 'Claude(자동) 모델은 Claude Code 설정(/model)을 따라요'};
       return out;
     },
     whyNotReady: (kind) {
@@ -168,6 +191,8 @@ Future<void> serve(KimPaths paths) async {
           if (route == 'key') return 'Gemini는 무료 키 경로로 선택돼 있어요 (구독으로 바꾸려면 kimteam.exe use-gemini agy)';
           if (route == null) return 'Gemini 경로를 아직 고르지 않았어요 (kimteam.exe connect-agy 또는 set-gemini-key)';
           return agySetup.blocker;
+        case 'claude-cli':
+          return cliSetup.blocker;
         case 'gemini':
           if (route == 'agy') return 'Gemini는 구독(agy) 경로로 선택돼 있어요. 구독이 준비되지 않아도 무료 키로 자동 전환하지 않아요';
           if (route == null) return 'Gemini 경로를 아직 고르지 않았어요 (kimteam.exe connect-agy 또는 set-gemini-key)';

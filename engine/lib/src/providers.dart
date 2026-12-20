@@ -23,9 +23,11 @@ const providers = <String, ProviderInfo>{
   'gpt': ProviderInfo('gpt', 'GPT', canPickModel: true),
   'agy': ProviderInfo('agy', 'Gemini', canPickModel: true),
   'gemini': ProviderInfo('gemini', 'Gemini'),
+  // 선택형: 사용자가 설치·로그인한 공식 Claude Code CLI로 자동 참여 (모델은 Claude Code 설정을 따름)
+  'claude-cli': ProviderInfo('claude-cli', 'Claude'),
 };
 
 /// 엔진이 직접 부르는 AI 종류 (연결 점검 순서)
-const autoKinds = ['gpt', 'agy', 'gemini'];
+const autoKinds = ['gpt', 'agy', 'gemini', 'claude-cli'];
 
 bool canPickModel(String kind) => providers[kind]?.canPickModel ?? false;

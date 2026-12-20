@@ -27,6 +27,9 @@ class EngineServer {
 
   /// 엔진 빌드 번호 (화면이 예전 엔진에 붙었는지 알려 주는 용도)
   final String? build;
+
+  /// Claude Code 자동 참여 관리 (status · enable · disable · selftest). 없으면 기능 없음.
+  final Future<Object?> Function(String action, Map<String, dynamic> body)? claudeCli;
   final DateTime Function() now;
   final void Function(String line)? log;
 
@@ -60,6 +63,7 @@ class EngineServer {
     this.whyNotReady,
     this.models,
     this.build,
+    this.claudeCli,
   }) : now = now ?? DateTime.now {
     final r = Random.secure();
     token = List.generate(32, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
@@ -470,6 +474,11 @@ class EngineServer {
           _engine(id).followUp('${body['text'] ?? ''}');
           _kick(id);
           out = view(id);
+        case ('GET', ['claude-cli']):
+          out = claudeCli == null ? {'available': false} : await claudeCli!('status', body);
+        case ('POST', ['claude-cli', final action]) when const {'enable', 'disable', 'selftest'}.contains(action):
+          if (claudeCli == null) throw _BadRequest('이 엔진에는 Claude Code 자동 참여가 없어요');
+          out = await claudeCli!(action, body);
         case ('GET', ['models']):
           // 선택 화면용 모델 목록 (모델 호출 없음). 확인할 수 없으면 null → 구독 기본값만
           out = models == null ? <String, dynamic>{} : await models!();

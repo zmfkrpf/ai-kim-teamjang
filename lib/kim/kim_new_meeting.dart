@@ -23,6 +23,10 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
   // 회의 방식: quick(빠르게·1라운드) · normal(보통·2라운드) · deep(깊게·3라운드)
   String _style = 'normal';
   bool _returnToApp = true;
+  // Claude 참여 방식: 자동(Claude Code, 켜고 점검을 통과했을 때만) 또는 데스크톱
+  late bool _claudeAuto = _cliOk;
+  bool get _cliOk => widget.readiness['claude-cli'] == true;
+  String get _claudeKind => _claudeAuto && _cliOk ? 'claude-cli' : 'host';
   bool _busy = false;
   // 이 화면에서 만드는 회의 하나에 붙는 요청 ID (연타·재시도해도 회의는 한 번만 생김)
   final String _requestId = '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1 << 32).toRadixString(36)}';
@@ -55,7 +59,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
   List<String> get _gptModels => [for (final x in ((_models?['gpt'] as Map?)?['models'] as List?) ?? const []) '$x'];
 
   List<(String, String)> get _picked => [
-        if (_claude) ('host', 'Claude'),
+        if (_claude) (_claudeKind, 'Claude'),
         if (_gpt && _gptOk) ('gpt', 'GPT'),
         if (_gem && _gemKind != null) (_gemKind!, 'Gemini'),
       ];
@@ -67,7 +71,9 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
       setState(() => _error = problem);
       return;
     }
-    final pm = picked.any((p) => p.$1 == _pm) ? _pm : picked.first.$1;
+    // PM 선택의 'host'는 'Claude'라는 뜻: 고른 참여 방식(데스크톱·자동)으로 바꿔 쓴다
+    final want = _pm == 'host' ? _claudeKind : _pm;
+    final pm = picked.any((p) => p.$1 == want) ? want : picked.first.$1;
     final ordered = [...picked.where((p) => p.$1 == pm), ...picked.where((p) => p.$1 != pm)];
     setState(() {
       _busy = true;
@@ -80,7 +86,7 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
         'rounds': _rounds,
         'style': _style,
         'independentFirstRound': true,
-        if (_claude) 'returnToApp': _returnToApp,
+        if (_claude && _claudeKind == 'host') 'returnToApp': _returnToApp,
         'members': [
           for (final p in ordered)
             {
@@ -90,7 +96,10 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
               if (p.$1 == 'agy' && _gemModel != null) 'model': _gemModel,
             }
         ],
-        if (_gemKind == 'gemini' && _gem) 'notices': ['이 회의의 Gemini는 무료 키를 써요. 개인·민감 정보는 넣지 마세요.'],
+        'notices': [
+          if (_gemKind == 'gemini' && _gem) '이 회의의 Gemini는 무료 키를 써요. 개인·민감 정보는 넣지 마세요.',
+          if (_claude && _claudeKind == 'claude-cli') '이 회의의 Claude(자동)는 본인 Claude 구독 사용량을 씁니다. 한도에 닿으면 추가 결제 없이 멈춰요 (Usage credits가 꺼져 있을 때).',
+        ],
       });
       if (!mounted) return;
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => KimRoomScreen(meetingId: '${v['id']}', justCreated: true)));
@@ -137,11 +146,25 @@ class _KimNewMeetingScreenState extends State<KimNewMeetingScreen> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Claude'),
-          subtitle: const Text('첫 안건을 보내면 Claude 데스크톱이 열려요. 거기서 한 번 보내면 참여해요 · 모델은 Claude 데스크톱에서 골라요'),
+          subtitle: Text(_claudeKind == 'claude-cli'
+              ? '김팀장이 공식 Claude Code를 실행해 자동으로 참여해요 · 모델은 Claude Code 설정을 따라요'
+              : '첫 안건을 보내면 Claude 데스크톱이 열려요. 거기서 한 번 보내면 참여해요 · 모델은 Claude 데스크톱에서 골라요'),
           value: _claude,
           onChanged: (v) => setState(() => _claude = v),
         ),
-        if (_claude)
+        if (_claude && _cliOk)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: true, label: Text('자동 (Claude Code)')),
+                ButtonSegment(value: false, label: Text('Claude 데스크톱')),
+              ],
+              selected: {_claudeAuto},
+              onSelectionChanged: (s) => setState(() => _claudeAuto = s.first),
+            ),
+          ),
+        if (_claude && _claudeKind == 'host')
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             dense: true,

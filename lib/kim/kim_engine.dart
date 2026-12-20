@@ -93,8 +93,8 @@ class KimEngine {
   }
 
   Future<dynamic> get(String path, {Duration timeout = const Duration(seconds: 15)}) => _call('GET', path, null, timeout);
-  Future<dynamic> post(String path, [Map<String, dynamic>? body]) =>
-      _call('POST', path, body ?? const {}, const Duration(seconds: 30));
+  Future<dynamic> post(String path, [Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 30)]) =>
+      _call('POST', path, body ?? const {}, timeout);
 
   Future<dynamic> _call(String method, String path, Map<String, dynamic>? body, Duration timeout) async {
     try {
