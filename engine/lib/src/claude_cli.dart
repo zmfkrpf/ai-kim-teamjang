@@ -556,7 +556,7 @@ class ClaudeCliSetup {
       } catch (_) {}
     }
     final result = done();
-    if (result['ok'] == true) _markVerified(exe!, probe(exe).version, account);
+    if (result['ok'] == true) _markVerified(exe!, probe(exe).version, account!);
     return result;
   }
 
